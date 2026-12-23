@@ -2,6 +2,12 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.11.2 — 2026-12-23
+
+- 支持 DSH 0.3.0-rc.4 的 React 19.3.1，保留 0.2.2-rc.5 的 React 18 支持。
+- 客户端改用两版共有的 `@deepseek-ai/dsh-client-ui-plugin-manager`，移除对旧版 `ui-settings-plugins` 的引用。
+- 增加两版官方 SlotCore 的注册、渲染和卸载测试，覆盖设置页、导航图标、插件配置卡片和输入框胶囊。
+
 ## 0.11.1 — 2026-12-03
 
 **仅文档修正，无代码改动。** 0.11.0 的包内 `README.md` 停留在 0.10.0 时代的描述，

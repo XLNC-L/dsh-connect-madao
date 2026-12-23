@@ -6,6 +6,8 @@
 
 支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时合并、可选的自动签到（默认关闭）。
 
+0.11.2 兼容 DSH 0.2.2-rc.5（React 18）和 0.3.0-rc.4（React 19）。升级插件时可以保留现有宿主和设置。
+
 ---
 
 ## 状态
@@ -21,6 +23,7 @@
 | 前端设置面板 + 侧栏入口 + 浅色配色 | ✅ 构建通过（61.9KB bundle） |
 | 输入框状态胶囊 | ✅ 构建通过 |
 | 单测总数 | ✅ **200 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
+| 客户端双版本测试 | `npm run test:compat` 在临时目录安装两版官方 SlotCore 和对应的 React，检查四个界面的注册、静态渲染与卸载。首次运行需联网。 |
 | 桥接访问控制（拒绝 Origin / Bearer 令牌 / healthz 降级） | ✅ 单测 + 真机鉴权矩阵 5/5 |
 
 **已实测打通**：`doctor` 四步全绿，HTTP 流式返回 `reasoning_content` + `content` + `[DONE]`，非流式返回完整 JSON。
@@ -95,7 +98,7 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 
 **不需要手写任何 YAML**，上游上新模型或调价，重启即同步。目录不变时不会重复写入；更改桥接端口后会同步本插件管理的渠道地址。若同名 `madao` 渠道由用户自行配置，插件会保留并在日志中提示冲突。
 
-此同步使用 DSH 的 `configEditor.configuration()` / `edit()` 接口，已按 DSH 0.2.2-rc.5 核对。自动同步需要 ConfigEditor 服务；缺少该服务时插件不会激活。若服务拒绝配置写入，日志会记录失败，本地桥接仍可使用。同步的渠道保存在 profile 中；停用或卸载插件后，如不再使用码道，请在模型设置中手动移除该渠道。
+此同步使用 DSH 的 `configEditor.configuration()` / `edit()` 接口，已按 DSH 0.2.2-rc.5 和 0.3.0-rc.4 核对。自动同步需要 ConfigEditor 服务。缺少该服务时插件不会激活。若服务拒绝配置写入，日志会记录失败，本地桥接仍可使用。同步的渠道保存在 profile 中，停用或卸载插件后，如不再使用码道，请在模型设置中手动移除该渠道。
 
 ### 3. 验证
 
@@ -114,7 +117,7 @@ node lib/bin.js models --write # 刷新插件条目补丁；模型目录由插�
 
 设置面板和输入框状态胶囊通过 DSH 当前页面的同源 `/api/madao-bridge` 发请求，DSH 在认证后把允许的设置和诊断操作转发到宿主机上的本地桥接。远程浏览器不再访问自己机器上的 `127.0.0.1:8765`，也不需要把桥接端口开放到网络。
 
-需要 DSH Web Host 支持 `connection.fetch.register` 的精确 API 路由；接口已按 DSH 0.2.2-rc.5 核对。通过远程网页保存 AK/SK 前请使用可信的 HTTPS 入口；凭证保存在运行 DSH 的机器上。
+需要 DSH Web Host 支持 `connection.fetch.register` 的精确 API 路由，接口已按 DSH 0.2.2-rc.5 和 0.3.0-rc.4 核对。通过远程网页保存 AK/SK 前请使用可信的 HTTPS 入口，凭证保存在运行 DSH 的机器上。
 
 ### 界面开关与自动签到
 

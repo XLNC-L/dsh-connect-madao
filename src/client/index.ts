@@ -10,9 +10,10 @@
  *   ctx.locale.register(ns, { zh, en })
  *   ctx.slots.inject(slotName, () => ctx.slots.register({ name, key, priority, inject }, Component))
  *
- * 用到的 slot（均已在本机 DSH 中确认存在）：
- *   plugins.bundle.config  — 设置页里展开的配置区（主面板）
- *   plugins.item           — 插件列表行
+ * 0.2.2 和 0.3.0 共用的槽位。插件配置由 ui-plugin-manager 提供。
+ *   plugins.bundle.config  — 插件详情里的配置区
+ *   settings.section       — 独立设置页
+ *   settings.section.icon  — 设置页导航图标
  *   conversation.input.right — 输入框右侧（状态胶囊）
  */
 
