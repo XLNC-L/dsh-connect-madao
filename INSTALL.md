@@ -1,39 +1,31 @@
 # 安装与使用
 
-给要用这个插件的人看的。**不需要**照抄开发者当初的步骤 ——
-那些是在手工改 `node_modules`，这里走的是 DSH 自己的插件安装器。
+## 安装或升级
 
----
+在 DSH 桌面版中打开 **插件 → 添加插件**，选择以下任一来源。使用 0.2.2-rc.5 的用户可以直接安装连接器 0.11.2，无需先升级 DSH。
 
-## 三分钟装好
+| 来源 | 操作 |
+|---|---|
+| npm | 输入 `dsh-connect-madao`，或输入 `dsh-connect-madao@0.11.2` 指定版本 |
+| 本地安装包 | 从 [GitHub Releases](https://github.com/XLNC-L/dsh-connect-madao/releases/latest) 下载 `.tgz`，填入本机绝对路径，例如 `D:\plugins\dsh-connect-madao-0.11.2.tgz` |
+| GitHub | 输入 `github:XLNC-L/dsh-connect-madao#v0.11.2`，安装对应标签的版本 |
 
-### 第 1 步：装
+如果已安装 **插件市场**（`dshmarket`），也可以直接搜索 `码道` 或 `madao`，选择安装或更新。
 
-**方式 A · 插件市场（最省事）**
+### 使用命令行
 
-DSH 里打开 **插件市场**（`dshmarket`）→ 搜 `码道` 或 `madao` → 一键安装。
-
-**方式 B · npm**
-
-```powershell
-pnpm --dir "%USERPROFILE%\.dsh\profiles\desktop" add dsh-connect-madao
-```
-
-**方式 C · 离线包**
-
-从 [Releases](https://github.com/XLNC-L/dsh-connect-madao/releases) 下载 `dsh-connect-madao-x.y.z.tgz`，然后：
+如果已安装 DSH 命令行工具，以下两条命令任选一条。离线安装时将路径换成实际下载位置。
 
 ```powershell
-pnpm --dir "%USERPROFILE%\.dsh\profiles\desktop" add "D:\下载\dsh-connect-madao-0.6.1.tgz"
+dsh plugin --profile desktop add dsh-connect-madao@0.11.2
+dsh plugin --profile desktop add "D:\plugins\dsh-connect-madao-0.11.2.tgz"
 ```
 
-### 第 2 步：重启 DSH
+## 重启并验证
 
-关掉再打开。插件在启动时注册模型路由，不重启不生效。
+在 Windows 上，从系统托盘退出 DeepSeek Harness 后重新打开。仅关闭窗口时，宿主可能仍在后台运行。
 
-### 第 3 步：确认能用
-
-打开 **设置 → 插件 → 码道连接器 → 诊断 → 运行诊断**。
+在 **插件 → 已安装** 中确认 `dsh-connect-madao` 已启用，再打开 **设置 → 码道连接器 → 诊断 → 运行诊断**。
 
 四步全绿就好了：
 
@@ -86,37 +78,9 @@ AK/SK → IAM 换 STS → SDK-HMAC-SHA256 签名 → P-256 协商 → SM4-GCM �
 
 ---
 
-## 装插件
+## 安装后会发生什么
 
-在 DSH 里打开 **设置 → 插件 →「添加插件」**，粘贴下面任意一种地址，回车即可。
-
-### 方式一：npm 包（如果已发布）
-
-```
-dsh-connect-madao
-```
-
-### 方式二：GitHub 仓库
-
-```
-github:你的ID/dsh-connect-madao
-```
-
-### 方式三：本地或下载的 tgz
-
-把 `dsh-connect-madao-0.1.0.tgz` 放到某处，填它的**绝对路径**：
-
-```
-D:\plugins\dsh-connect-madao-0.1.0.tgz
-```
-
-> 路径必须绝对，相对路径会被拒绝（DSH 的安装器不认浏览器的当前目录）。
-
-装完 DSH 会自动做三件事，不用你管：
-
-- 把包写进 profile 的 `dependencies`
-- 因为有 `dsh.bundle` 字段，自动加进 `dsh.profile.bundles`
-- 应用插件自带的 `cordis.patch.yml` 加载插件；插件通过 DSH ConfigEditor 合并注册 `madao` provider，保留已有渠道
+插件管理器把软件包写入当前 profile 的 `dependencies`，并把组合包加入 `dsh.profile.bundles`。启动时，DSH 加载插件自带的 `cordis.patch.yml`，插件再通过 ConfigEditor 合并 `madao` 模型渠道，保留其他渠道。
 
 ---
 
@@ -186,66 +150,14 @@ $env:MADAO_SK="kDls..."
 
 ---
 
-## 重启 DSH
+## 模型与界面设置
 
-重启后，输入框右侧会出现 **`● 码道`** 状态胶囊，后面跟着你的剩余积分。
+在模型选择器中找到 **码道 CodeArts**。模型名称后的倍率由网关提供，模型数量和价格会随账号和时间变化。插件启动时优先查询网关，失败时依次读取本地缓存和内置清单。
 
-点开能看到账号和额度，点「测试并刷新额度」会跑完整链路自检：
-
-```
-✓ STS 换取
-✓ 密钥协商
-✓ 模型清单
-✓ 积分额度
-```
-
-模型选择器里会多出「码道 CodeArts」一组，共 12 个模型。
-
----
-
-## 模型列表长什么样
-
-模型名后面接的是**计费倍率**（越低越省）：
-
-```
-GLM-5.2 · 0.7x                 198K  ✦
-GLM-5.3 · 0.79x                1M
-GLM-5.3-Flash · 0.08x          1M    👁
-DeepSeek-V4.1-Flash · 0.18x    1M    👁
-Kimi-K3 · 2.38x                1M    👁
-智速模式 · 0.18x                1M
-```
-
-- **👁** = 码道网关对它是开放了图片输入的模型（但见下面的限制，现在还不能真发图）
-- **✦** = DSH 标记「支持思考等级」，只有 GLM-5.2 和 GLM-5.2-ArkTS-SPARK 有
-- **智速模式** = 码道自己的 `speed` 模型，自动挑模型并优化 Agent 执行，0.18x
-
-清单是插件每次启动时从码道网关实时拉的。上游上新模型或调价，重启即同步，不用改任何配置。
-
----
-
-## 必须知道的三个限制
-
-### 1. 思考强度只在界面上有效
-
-DSH 里能给 GLM-5.2 选思考等级，但**码道网关的 chat 接口不接受强度参数**。
-实测把 `strength` / `thinkingStrength` / `effort` / `reasoning_effort` / model-id 变体
-全部试过，网关一律忽略。所以选了不会改变上游行为。
-
-### 2. 图片能标注、不能真发
-
-带图片的请求会返回明确错误：
-
-```
-400 码道桥接当前只转发文本输入：图片等非 text 内容尚未支持
-```
-
-不是静默丢弃 —— 那会让人以为图发出去了。等确认码道的图片消息格式后才会真正支持。
-
-### 3. 没有自动签到
-
-码道网关没有签到接口（`/snap-manager` 与 `/v1/ops` 下 12 个候选路径全 404）。
-积分可以在浮层里实时看，但领取活动福利得回码道客户端手动点。
+- **思考强度**。在支持的模型上选择档位。可用档位以当前模型清单为准。
+- **图片输入**。在「码道连接器 → 模型」中查看 👁 标记，选择支持图片的模型后再发送截图。
+- **状态胶囊**。点击输入框右侧的「码道」可以查看额度。在「码道连接器 → 界面」中可以隐藏胶囊。
+- **自动签到**。默认关闭。在「码道连接器 → 界面」中开启后生效，无需重启。可领取的活动和积分有效期以账号页显示为准。
 
 ---
 
@@ -274,7 +186,7 @@ IAM 换 STS 太频繁被限流。等约 1 分钟。插件已做缓存和提前�
 
 ## 卸载
 
-插件列表里关掉开关，或从 profile 的 `dependencies` 移除 `dsh-connect-madao`。
+在插件管理页卸载 `dsh-connect-madao`。如果不再使用码道，请在模型设置中手动移除保留的 `madao` 渠道。
 
 凭证文件 `%USERPROFILE%\.dsh-connect-madao\` 可以一并删掉。
 

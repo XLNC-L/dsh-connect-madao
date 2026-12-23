@@ -6,7 +6,18 @@
 
 支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时合并、可选的自动签到（默认关闭）。
 
-0.11.2 兼容 DSH 0.2.2-rc.5（React 18）和 0.3.0-rc.4（React 19）。升级插件时可以保留现有宿主和设置。
+**[npm](https://www.npmjs.com/package/dsh-connect-madao) · [离线安装包](https://github.com/XLNC-L/dsh-connect-madao/releases/latest) · [安装指南](./INSTALL.md) · [常见问题](./FAQ.md) · [更新日志](./CHANGELOG.md)**
+
+## 安装与兼容性
+
+在 DSH 的 **插件 → 添加插件** 中输入 `dsh-connect-madao`，安装后重启 DSH。已安装的用户可以单独更新插件，保留原有宿主和设置。
+
+以下是 [0.11.2](https://github.com/XLNC-L/dsh-connect-madao/releases/tag/v0.11.2) 的验证范围。
+
+| DSH 版本 | 客户端 | 已验证 |
+|---|---|---|
+| 0.2.2-rc.5 | React 18 | 桌面版实际对话，Web 版启动、模型注册、状态胶囊和设置接口 |
+| 0.3.0-rc.4 | React 19 | Web 版启动、内置模型注册、状态胶囊和设置接口。尚未验证真实上游对话 |
 
 ---
 
@@ -20,10 +31,9 @@
 | OpenAI 兼容 HTTP 服务 | ✅ 流式 + 非流式均验证 |
 | 福利活动（签到 / `confirm` / 多活动白名单 / 到期预警） | ✅ 单测 + 真机验证 |
 | 自动签到（默认关闭 + 开关） | ✅ 真机验证（runs / 节流 / 已领判定） |
-| 前端设置面板 + 侧栏入口 + 浅色配色 | ✅ 构建通过（61.9KB bundle） |
-| 输入框状态胶囊 | ✅ 构建通过 |
+| 设置页、导航图标、插件配置卡片、输入框状态胶囊 | ✅ 两版宿主的插槽注册、静态渲染和卸载测试通过 |
 | 单测总数 | ✅ **200 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
-| 客户端双版本测试 | `npm run test:compat` 在临时目录安装两版官方 SlotCore 和对应的 React，检查四个界面的注册、静态渲染与卸载。首次运行需联网。 |
+| 客户端双版本测试 | 在源码目录运行 `npm run test:compat`。测试会在临时目录安装两版官方 SlotCore 和对应的 React，首次运行需联网。 |
 | 桥接访问控制（拒绝 Origin / Bearer 令牌 / healthz 降级） | ✅ 单测 + 真机鉴权矩阵 5/5 |
 
 **已实测打通**：`doctor` 四步全绿，HTTP 流式返回 `reasoning_content` + `content` + `[DONE]`，非流式返回完整 JSON。
@@ -171,7 +181,7 @@ node lib/bin.js serve --port 8765
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/v1/chat/completions` | 对话，支持 `stream` |
-| GET | `/v1/models` | 当前网关模型清单（数量随上游动态变化，本机实测 9 个） |
+| GET | `/v1/models` | 当前桥接使用的模型清单。启动时优先查询网关，失败时依次使用本地缓存和内置清单 |
 | GET | `/healthz` | 存活与阶段；**无令牌时只回 `{ok, stage}`**，不暴露凭证、额度、模型数 |
 | GET | `/diag/account` | 账号信息 + 额度 + 到期待遇（60 秒退避，状态胶囊轮询用） |
 | GET | `/diag/credit` | 同上，但**跳过退避强制刷新**（用户主动点「刷新额度」） |
@@ -250,7 +260,7 @@ lib/              构建产物
 
 ---
 
-## 已知限制
+## 功能与限制
 
 - **思考强度已生效**（0.5.1 起）：网关认的是 **`reasoning_effort`**，不是 `strength`。
   之前一直发 `strength`，网关当未知字段忽略，所以界面上换档位毫无效果 ——
@@ -267,15 +277,9 @@ lib/              构建产物
   但 `content` 为空，客户端只看到「有思考、没内容」，于是判定异常并中断 ——
   用户观感就是「莫名其妙中断」。现在按 OpenAI 标准原样透传分片
   （`id`+`name` 在第一帧，`arguments` 后续逐片累积，`index` 标识同一调用）。
-- **图片已支持**（0.4.0 起）：网关接受**标准 OpenAI** 的
-  `{type:"image_url", image_url:{url:"data:image/png;base64,…"}}`，实测能真正识别图片内容
-  （8×8 纯蓝 PNG：带图答"蓝色"，无图答"无法确定"）。
-  注意码道客户端自己在内部用的是 `{type:"file", filename, mime, url}`，
-  那个格式网关**不认**（返回空内容）—— 桥接用的是 OpenAI 标准格式。
-  `supports_images` 为真的 5 个模型才建议发图：glm-5.3-flash、deepseek-v4.1-flash、
-  deepseek-v4.1-flash-1017、kimi-k3、kimi-k3.1-pro。
-  音频和 file 类型仍会返回 `400 unsupported_content`。
-- **签到接口已打通**（0.9.2 起）：早期版本判定「`/snap-manager`、`/v1/ops` 下 12 个候选路径全 404」是找错了路径。实际是 `GET /v1/ops/delivery?channel=IDE` 列活动、`POST /v1/ops/claim` 领取、`POST /v1/ops/confirm` 确认（四态 `ELIGIBLE → CLAIMED → CONFIRMED → CONSUMED`）。细节见 PROTOCOL.md §13.3。
+- **图片输入**（0.4.0 起）支持 OpenAI 的 `image_url` 消息格式。请在模型列表选择标有 👁 的模型。音频和 `file` 类型仍会返回 `400 unsupported_content`。
+- **活动签到**支持手动领取和可选的自动签到。可领取的活动、积分数量和有效期以账号页为准。
+
 - **并发上限 3 个会话**（`TM.00001041`）。网关按 `user-session-id` 头计会话数，
   早期版本没带这个头，每次请求都被算作新会话，重启几次就把名额占满。
   现已固定复用同一个会话 id（按 AK 哈希），并在每次对话前后发 `heartbeat` 标
@@ -309,16 +313,6 @@ lib/              构建产物
 - **模型名要用 model_id 或显示名，别自己拼**：网关只认 `model_id`（如 `deepseek-v4.1-flash`），
   不认显示名。DSH 界面上显示的是 `名称 · 倍率`（如 `GLM-5.2 · 0.7x`），桥接会自动还原成
   id；但如果你绕过桥接直接打网关，就必须自己用 id，否则会拿到 HTTP 200 + 空 content。
-
----
-
-## 协议全文
-
-见 [`../PROTOCOL.md`](../PROTOCOL.md)。
-
-## 侦察记录
-
-见 [`../RECON.md`](../RECON.md)。
 
 ---
 

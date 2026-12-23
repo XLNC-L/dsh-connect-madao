@@ -21,14 +21,10 @@
 
 **先确认插件真的装上了**：设置 → 插件，应该能看到「码道连接器」。
 
-装上了但没模型，通常是这两个原因：
+先从系统托盘退出 DSH，再重新打开。打开「设置 → 码道连接器 → 账号」并点击「测试连接」。
 
-**① DSH 没重启**
-装完插件必须重启 DSH。插件在 DSH 启动时注册模型路由。
-
-**② 凭证没就绪**
-插件的模型列表是"拿到凭证之后"才去网关拉的。凭证不通就没有模型。
-→ 去账号页点「测试连接」，看哪一步红。
+- 模型清单过旧时，检查网关连接。插件在网关不可用时会使用缓存或内置清单，看到模型名称也可能暂时无法对话。
+- 如果「码道 CodeArts」整组都没出现，请查看 `%USERPROFILE%\.dsh-connect-madao\host.log` 中的 `provider config` 记录，确认是否存在同名渠道冲突或写入失败。
 
 ---
 
@@ -117,32 +113,9 @@ chat done stream model=GLM-5.2 finish=stop content=0(0段) reasoning=1752(308段
 
 ## 7. 图片发不出去
 
-**只有这几个模型支持图片**：
+在「码道连接器 → 模型」里查看 👁 标记，切换到支持图片输入的模型。模型能力以当前清单为准。
 
-```
-glm-5.3-flash
-deepseek-v4.1-flash
-deepseek-v4.1-flash-1017
-kimi-k3
-kimi-k3.1-pro
-```
-
-选别的模型发图，网关会拒绝。模型列表页里支持图片的行会显示 👁。
-
-**另外注意**：大图的 token 开销很可观。一张 2 MB 的 PNG 转 base64 后约 20 万 tokens 量级，GLM-5.2（202K 窗口）可能一张图就顶满。建议先压到几百 KB 再发。
-
-### 图片太小也会被拒
-
-如果看到这个错误：
-
-```
-InferHub.ModelArts.81001.400
-failed to decode image: invalid or unsupported image format
-```
-
-**不一定是格式问题，更可能是图片太小了。** 网关的图像解码有最小尺寸要求，实测 8×8 的测试 PNG 会被判非法，换成正常截图立刻正常。
-
-正常截图（哪怕只有几十 KB）都没问题，不用特意处理。
+遇到 `failed to decode image` 时，先用一张常规尺寸的 PNG 或 JPEG 截图重试，排除文件损坏、格式或尺寸问题。
 
 ### 长会话里图片会推高请求体
 
@@ -195,9 +168,7 @@ failed to decode image: invalid or unsupported image format
 - 显示「可领取 100 积分」+ 领取按钮 → 可以点
 - 显示「签到状态暂时查询不到」→ 网络或凭证问题，去跑一次诊断
 
-**签到的真实情况是**：调用 `POST /v1/ops/claim`，活动 `campaignId=34`。领到的积分有效期 1 天（`expireAt`），当天不用就没了。
-
-> 插件**不会自动签到**。一天只有一次机会，必须你点按钮才执行。
+自动签到默认关闭。可以在「设置 → 码道连接器 → 界面」中开启，开启后查看上次执行结果。活动、领取额度和有效期以账号页为准。
 
 ---
 
@@ -210,7 +181,7 @@ failed to decode image: invalid or unsupported image format
 或者命令行：
 
 ```powershell
-pnpm --dir "%USERPROFILE%\.dsh\profiles\desktop" remove dsh-connect-madao
+dsh plugin --profile desktop remove dsh-connect-madao
 ```
 
 **② 删掉插件的数据（可选）**
@@ -230,7 +201,7 @@ Remove-Item "$env:USERPROFILE\.dsh-connect-madao" -Recurse -Force
 
 **④ 重启 DSH**
 
-DSH 会自动回到原来的模型（DeepSeek 官方）。插件不改动任何其他配置。
+如果不再使用码道，请在模型设置里手动移除保留的 `madao` 渠道，并为原先使用码道的会话选择其他可用模型。
 
 ---
 
