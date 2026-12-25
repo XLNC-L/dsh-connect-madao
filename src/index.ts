@@ -1,16 +1,16 @@
 /**
  * Host plugin：多账号码道连接器。
  *
- * 启动本地 OpenAI 桥接；通过 ConfigEditor 自动添加/更新
- * `madao-plugin` provider（0.3+ 用 provider 行，0.2.2 回退 providers 字典）；
- * 注册同源远程转发；每账号独立签到调度。
+ * 启动本地 OpenAI 桥接；通过 DSH 的 pi-ai 运行时接口注册/更新
+ * `madao-plugin` provider（不写 profile）；注册同源远程转发；
+ * 每账号独立签到调度。
  */
 import { startServer, type RunningServer } from './server.ts'
 import { AccountService } from './accounts-service.ts'
 import { CheckinScheduler } from './accounts-checkin.ts'
 import { FALLBACK_MODELS } from './models.ts'
-import { scheduleRetry, isRetryableProviderError, type RetryHandle } from './retry.ts'
-import { PROVIDER_ROUTE, syncMadaoProviderRow } from './provider-profile.ts'
+import { PROVIDER_ROUTE } from './provider-profile.ts'
+import { MadaoRuntimeProvider } from './provider-runtime.ts'
 import { registerRemoteBridge } from './remote-bridge.ts'
 import { DEFAULT_CRED_PATH } from './credentials.ts'
 import { appendFileSync, mkdirSync } from 'node:fs'
@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 
 export const name = 'dsh-connect-madao'
-export const inject: string[] = ['connection', 'configEditor']
+export const inject: string[] = ['connection']
 
 export const PROVIDER = PROVIDER_ROUTE
 
@@ -74,9 +74,9 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
   let disposed = false
   let actual: ActualBridge = { host: '127.0.0.1', port: config.port ?? 8765, apiKey: 'bridge-local' }
   let scheduler: CheckinScheduler | undefined
-  let pendingProviderRetry: RetryHandle | undefined
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   let providerQueue: Promise<void> = Promise.resolve()
+  const runtimeProvider = new MadaoRuntimeProvider(ctx, PROVIDER_ROUTE)
 
   // 远程转发始终读取运行时实际 host/port/apiKey，不固定闭包端口。
   registerRemoteBridge(
@@ -89,8 +89,7 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
   ctx.effect(
     () => async () => {
       disposed = true
-      pendingProviderRetry?.cancel()
-      pendingProviderRetry = undefined
+      runtimeProvider.dispose()
       if (graceTimer) clearTimeout(graceTimer)
       try { scheduler?.dispose() } catch {}
       scheduler = undefined
@@ -103,34 +102,33 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
     'dsh-connect-madao: local OpenAI bridge',
   )
 
-  const providerSync = (attempt = 1): Promise<void> => {
-    const run = providerQueue.then(async () => {
+  const providerSync = (): Promise<void> => {
+    const run = providerQueue.then(() => {
       if (disposed) return
       const models = accounts.enabledModels()
       try {
-        const result = await syncMadaoProviderRow(ctx, models, { ...actual }, () => !disposed)
+        const result = runtimeProvider.sync(models, { ...actual }, () => !disposed)
         if (disposed) return
         if (result.conflict) {
-          diag(`provider config unchanged: ${result.message ?? '路由冲突'}`)
+          diag(`provider runtime unchanged: ${result.message ?? '路由冲突'}`)
         } else if (result.updated) {
-          diag(`provider config updated via ${result.mechanism} (${models.length} models${result.message ? `; fallback: ${result.message}` : ''})`)
+          diag(`provider runtime updated (${models.length} models${result.message ? `; ${result.message}` : ''})`)
+        } else if (models.length > 0 && result.mechanism === 'none' && result.message) {
+          diag(`provider runtime unavailable: ${result.message}`)
         }
       } catch (err) {
-        const message = String((err as Error)?.message ?? err)
-        if (isRetryableProviderError(message) && attempt <= 5 && !disposed) {
-          const delay = Math.min(16_000, 2_000 * 2 ** (attempt - 1))
-          diag(`provider config write blocked (${message}); retry #${attempt} in ${Math.round(delay / 1000)}s`)
-          pendingProviderRetry = scheduleRetry(() => {
-            pendingProviderRetry = undefined
-            void providerSync(attempt + 1)
-          }, delay)
-          return
-        }
-        diag(`provider config sync failed: ${message}`)
+        diag(`provider runtime sync failed: ${String((err as Error)?.message ?? err)}`)
       }
     })
     providerQueue = run.catch(() => undefined)
     return run
+  }
+
+  // pi-ai 服务可能晚于本插件挂载。只订阅服务就绪再同步，不在加载事务里写配置。
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['piAiProviders'], () => { void providerSync() })
+  } else {
+    diag('ctx.inject unavailable; runtime provider waits for startup sync')
   }
 
   const onAccountsChanged = async (): Promise<void> => {
@@ -205,7 +203,7 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
         return { ok: false, message: `新端口不可用：${String((e as Error)?.message ?? e)}` }
       }
     }
-    // 先尝试让 provider 指向新地址；失败则关掉新监听，旧状态不动。
+    // 先尝试让 provider 指向新地址；运行时替换是内存操作，不经过 HMR 写事务。
     actual = { host: next.host, port: started.port, apiKey: next.apiKey }
     try {
       await providerSync()

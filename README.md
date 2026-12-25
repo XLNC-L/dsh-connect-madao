@@ -4,7 +4,7 @@
 
 自签 `SDK-HMAC-SHA256`、P-256 密钥协商、SM4-GCM 载荷加解密，对外提供 OpenAI 兼容接口，带设置面板与状态胶囊。
 
-支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时合并、可选的自动签到（默认关闭）。
+支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时注册、可选的自动签到（默认关闭）。
 
 ## 多账号（0.12.0）
 
@@ -13,7 +13,7 @@
 - 每个账号有各自完整模型目录（N 账号 × M 模型），模型显示名为“原名-备注名”；内部 id 为 `madao-plugin.<accountId>.<modelId>`，改备注名不影响已有会话引用。
 - 模型页支持按账号开关模型，并支持“从上游刷新模型”重新拉取网关目录并更新本地缓存与 provider。
 - 设置页可修改本地桥接监听 IP、端口与 API Key（默认 `127.0.0.1:8765` / `bridge-local`）；保存后运行中重绑定，端口占用时自动回退并提示实际端口，无需重启 DSH。
-- provider 路由名改为 `madao-plugin`；0.3+/0.4 使用 `@deepseek-ai/dsh-llm-pi-ai/provider` 行自动注册，0.2.2 回退写 `providers` 字典。
+- provider 路由名改为 `madao-plugin`；在提供 `piAiProviders` 的 DSH（0.3.0-rc.4 已核对）上通过运行时接口自动注册，不写 profile；旧版 DSH 缺少该接口时不自动添加。
 - 不会自动删除旧的 `madao` provider 路由（它可能由其它插件写入）；需要清理时请在 DSH 模型设置中自行移除。
 - 旧会话因 provider/模型 id 变更需重新选择模型；旧全局自动签到设置不迁移，新账号默认 `09:00 ± 02:00` 且签到默认关闭。
 
@@ -23,13 +23,13 @@
 
 在 DSH 的 **插件 → 添加插件** 中输入 `dsh-connect-madao`，安装后重启 DSH。已安装的用户可以单独更新插件，保留原有宿主和设置。
 
-以下是 0.12.0 的验证范围。
+以下是 0.12.0 的已有验证范围。0.12.1 只替换了 provider 自动注册路径；0.3.0-rc.4 的运行时注册仍需安装后实机复核。
 
 | DSH 版本 | 客户端 | 已验证 |
 |---|---|---|
 | 0.2.2-rc.5 | React 18 | 桌面版实际对话，Web 版启动、模型注册、状态胶囊和设置接口 |
 | 0.3.0-rc.4 | React 19 | Web 版启动、内置模型注册、状态胶囊和设置接口。尚未验证真实上游对话 |
-| 0.4.0-alpha.1 | React 19 | 客户端插槽/兼容测试通过；provider 行注册与多账号 API 需实机复核 |
+| 0.4.0-alpha.1 | React 19 | 客户端插槽/兼容测试通过；运行时 provider 注册与多账号 API 需实机复核 |
 
 ---
 
@@ -103,8 +103,7 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 
 1. 起本地桥接服务 `http://127.0.0.1:8765/v1`（端口可配，见下）
 2. 从网关拉当前模型清单（含倍率、是否多模态、可选思考强度）
-3. 通过 DSH ConfigEditor 把 `madao` 合并到 `llm-pi-ai.providers`，保留继承层和当前配置中的其他渠道
-4. 把 `madao` provider 注册进 DSH
+3. 通过 DSH 的 pi-ai 运行时接口注册 `madao-plugin` provider；模型或桥接变化时用 `replace` 更新，不写 profile
 
 **端口冲突时换一个**：默认 8765。若该端口被别的程序占用（日志里会出现
 `EADDRINUSE`、面板显示「桥接服务未就绪」），在 profile 的 `cordis.patch.yml` 末尾加：
@@ -118,9 +117,9 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 插件会按这个值起桥接，并自动把 provider 的 `baseURL` 同步过去；设置面板走同源转发，
 不依赖具体端口，无需额外改动。
 
-**不需要手写任何 YAML**，上游上新模型或调价，重启即同步。目录不变时不会重复写入；更改桥接端口后会同步本插件管理的渠道地址。若同名 `madao` 渠道由用户自行配置，插件会保留并在日志中提示冲突。
+**不需要手写任何 YAML**，上游上新模型或调价，重启即同步。目录和桥接不变时不会重复注册；更改桥接端口或 API Key 后会更新运行时路由地址。若 profile 里已经声明同名 `madao-plugin` 路由，插件会跳过并记录冲突。
 
-此同步使用 DSH 的 `configEditor.configuration()` / `edit()` 接口，已按 DSH 0.2.2-rc.5 和 0.3.0-rc.4 核对。自动同步需要 ConfigEditor 服务。缺少该服务时插件不会激活。若服务拒绝配置写入，日志会记录失败，本地桥接仍可使用。同步的渠道保存在 profile 中，停用或卸载插件后，如不再使用码道，请在模型设置中手动移除该渠道。
+此注册使用 DSH 0.3 的 `piAiProviders.register()` / `replace()` 接口（0.3.0-rc.4 已核对），不调用 ConfigEditor，因此不会撞上 HMR 配置写事务。路由只存在于当前进程：插件停用或卸载时自动移除，DSH 重启后由插件重新注册。缺少 `piAiProviders` 的旧版 DSH 不会自动添加 provider，需要手动配置或升级 DSH。
 
 ### 3. 验证
 
@@ -132,7 +131,7 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 ```bash
 node lib/bin.js doctor        # 四步自检
 node lib/bin.js models        # 打印网关当前模型清单
-node lib/bin.js models --write # 刷新插件条目补丁；模型目录由插件启动时通过 ConfigEditor 合并
+node lib/bin.js models --write # 刷新插件条目补丁；模型目录由插件启动时通过运行时 provider 注册
 ```
 
 ### 远程打开 DSH 网页
@@ -232,11 +231,12 @@ src/
   credit-expiry.ts 积分到期预警（读 package_credit_expiring_amount）
   settings.ts     界面设置（输入框胶囊、自动签到；落 $DSH_HOME/*-state.json）
   auto-checkin.ts 自动签到调度器（默认关闭、每分钟 tick、15 分钟节流）
-  provider-profile.ts 模型渠道经 ConfigEditor 运行时合并（保留其它 provider）
+  provider-profile.ts 模型渠道 profile 构造（保留 ConfigEditor 兼容辅助函数）
+  provider-runtime.ts 通过 DSH piAiProviders 运行时注册/更新 provider，不写 profile
   remote-bridge.ts 远程/同源转发（connection.fetch.register，白名单固定路由）
   bridge-auth.ts  桥接访问控制（拒绝 Origin、Bearer 令牌、healthz 最小信息）
   models-cache.ts 模型清单本地缓存（网关不可达时用上次成功的清单）
-  retry.ts        指数退避与重投（额度失败退避、provider 写入撞 HMR 事务后重投）
+  retry.ts        指数退避（额度/STS 失败退避；不再用于 provider 配置写入）
   server.ts       OpenAI 兼容 HTTP 服务（含 /diag/*、/settings、/v1/*）
   bin.ts          CLI：serve / doctor / models
   client/
@@ -283,7 +283,7 @@ lib/              构建产物
   - `GLM-5.3` / `GLM-5.3-Flash` / `DeepSeek-V4.1-Flash`(含 1017) / `Kimi-K3`(含 3.1-Pro)：
     `low` / `high` / `max`（梯度明显：295 → 330 → 684 字）
 
-  插件每次启动重新拉取档位列表，并通过 DSH ConfigEditor 更新模型目录。
+  插件每次启动重新拉取档位列表，并通过 DSH 的 pi-ai 运行时接口更新模型目录。
 - **工具调用（tool_calls）已支持**（0.4.1 起）：早期版本只转发 `content` 和
   `reasoning_content`，把 `tool_calls` 帧整个丢掉了。表现是 `finish_reason: "tool_calls"`
   但 `content` 为空，客户端只看到「有思考、没内容」，于是判定异常并中断 ——

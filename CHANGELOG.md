@@ -2,6 +2,14 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.12.1 — 2026-12-25
+
+- **修复自动添加 provider 失败**：此前插件在 Loader 的 HMR 事务内调用 `ConfigEditor` 写 profile，DSH 的 `hmr.runExclusive()` 拒绝嵌套事务，日志反复出现 `HMR transactions cannot be nested`；同一事务上下文会沿定时器/Promise 传播，原有重试也无法成功。
+- **改用运行时 provider 注册**：通过 DSH 0.3 的 `ctx.piAiProviders.register()/replace()` 注册 `madao-plugin` 路由（与其它连接插件使用 `ctx.llm.registerAdapter` 的思路一致），模型、桥接端口或 API Key 变化时只在内存中替换 profile，不修改 `cordis.patch.yml`。
+- **清理事务重试**：移除启动时 ConfigEditor 自动写入、`scheduleRetry` 的 provider 写入重试，以及 `configEditor` 的必需注入；`piAiProviders` 服务晚到时自动补一次同步。
+- **兼容性**：DSH 0.3.0-rc.4 已核对 `piAiProviders` 接口；缺少该接口的旧版 DSH 不再自动添加 provider，避免继续撞上 HMR 配置写事务。
+- **测试**：新增运行时注册/替换/释放、服务未就绪与冲突保护测试。
+
 ## 0.12.0 — 2026-12-25
 
 - **多账号**：仅 AK/SK 多账号；每账号独立凭证、STS、Client、会话 ID 与签到调度；环境变量/码道登录态各保留一个只读特殊账号。
