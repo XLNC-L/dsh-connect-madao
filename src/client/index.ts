@@ -19,7 +19,7 @@
 
 import { CodeArtsPanel } from './MultiPanel.tsx'
 import { ComposerChip } from './ComposerChip.tsx'
-import { createEffortObserver, setEffortObserver } from './effortMemory.ts'
+import { installEffortObserver } from './effortMemory.ts'
 import { SettingsSectionIcon } from './SectionIcon.tsx'
 
 export const name = 'dsh-connect-madao-client'
@@ -256,12 +256,9 @@ export function apply(ctx: any): void {
   const namespace = 'settings.madao'
 
   // 推理等级记忆：观察会话选择折叠，切走再切回时回填上次显式选过的等级。
-  // 服务缺失（旧版 DSH/测试桩）时静默降级。
-  try {
-    setEffortObserver(createEffortObserver(ctx))
-  } catch (err) {
-    console.warn('[dsh-connect-madao] effort observer unavailable:', err)
-  }
+  // sessions / remote 服务晚于本插件就绪，且 remote.session 受注入保护，
+  // 由 installEffortObserver 用子注入等它们就绪后再创建观察器；缺失时静默降级。
+  installEffortObserver(ctx)
 
   try {
     ctx.effect(
