@@ -75,7 +75,6 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
   let actual: ActualBridge = { host: '127.0.0.1', port: config.port ?? 8765, apiKey: 'bridge-local' }
   let scheduler: CheckinScheduler | undefined
   let graceTimer: ReturnType<typeof setTimeout> | undefined
-  let providerQueue: Promise<void> = Promise.resolve()
   const runtimeProvider = new MadaoRuntimeProvider(ctx, PROVIDER_ROUTE)
 
   // 远程转发始终读取运行时实际 host/port/apiKey，不固定闭包端口。
@@ -90,6 +89,7 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
     () => async () => {
       disposed = true
       runtimeProvider.dispose()
+      if (syncTimer !== null) clearTimeout(syncTimer)
       if (graceTimer) clearTimeout(graceTimer)
       try { scheduler?.dispose() } catch {}
       scheduler = undefined
@@ -102,26 +102,43 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
     'dsh-connect-madao: local OpenAI bridge',
   )
 
-  const providerSync = (): Promise<void> => {
-    const run = providerQueue.then(() => {
+  async function runProviderSync(): Promise<void> {
+    if (disposed) return
+    const models = accounts.enabledModels()
+    try {
+      const result = runtimeProvider.sync(models, { ...actual }, () => !disposed)
       if (disposed) return
-      const models = accounts.enabledModels()
-      try {
-        const result = runtimeProvider.sync(models, { ...actual }, () => !disposed)
-        if (disposed) return
-        if (result.conflict) {
-          diag(`provider runtime unchanged: ${result.message ?? '路由冲突'}`)
-        } else if (result.updated) {
-          diag(`provider runtime updated (${models.length} models${result.message ? `; ${result.message}` : ''})`)
-        } else if (models.length > 0 && result.mechanism === 'none' && result.message) {
-          diag(`provider runtime unavailable: ${result.message}`)
-        }
-      } catch (err) {
-        diag(`provider runtime sync failed: ${String((err as Error)?.message ?? err)}`)
+      if (result.conflict) {
+        diag(`provider runtime unchanged: ${result.message ?? '路由冲突'}`)
+      } else if (result.updated) {
+        diag(`provider runtime updated (${models.length} models${result.message ? `; ${result.message}` : ''})`)
+      } else if (models.length > 0 && result.mechanism === 'none' && result.message) {
+        diag(`provider runtime unavailable: ${result.message}`)
       }
-    })
-    providerQueue = run.catch(() => undefined)
-    return run
+    } catch (err) {
+      diag(`provider runtime sync failed: ${String((err as Error)?.message ?? err)}`)
+    }
+  }
+
+  /**
+   * 同步去抖：测试/签到连点会各自触发一次「刷新目录 + 同步」，目录抖动
+   * 风暴只保留最后一次（500ms 尾沿）。等待者都挂到同一次执行上。
+   */
+  let syncTimer: ReturnType<typeof setTimeout> | null = null
+  let syncWaiters: Array<() => void> = []
+  const providerSync = (): Promise<void> => {
+    if (syncTimer !== null) {
+      return new Promise<void>((resolve) => syncWaiters.push(resolve))
+    }
+    syncTimer = setTimeout(() => {
+      syncTimer = null
+      const waiters = syncWaiters
+      syncWaiters = []
+      void runProviderSync().finally(() => {
+        for (const resolve of waiters) resolve()
+      })
+    }, 500)
+    return new Promise<void>((resolve) => syncWaiters.push(resolve))
   }
 
   // pi-ai 服务可能晚于本插件挂载。只订阅服务就绪再同步，不在加载事务里写配置。
@@ -131,9 +148,10 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
     diag('ctx.inject unavailable; runtime provider waits for startup sync')
   }
 
-  const onAccountsChanged = async (): Promise<void> => {
+  const onAccountsChanged = async (accountId?: string): Promise<void> => {
     if (disposed) return
     if (config.autoSyncModels === false) accounts.useFallbackCatalogs()
+    else if (accountId !== undefined) await accounts.refreshCatalog(accountId)
     else await accounts.refreshAllCatalogs()
     await providerSync()
   }

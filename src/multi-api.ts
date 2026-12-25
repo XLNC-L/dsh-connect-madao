@@ -12,7 +12,8 @@ import { logDir } from './protocol/log.ts'
 import { BODY_LIMITS, BodyTooLarge, accountInfo, chatCompletion, json, readBody } from './server.ts'
 
 export interface MultiApiHooks {
-  onAccountsChanged?: () => Promise<void> | void
+  /** accountId 给定时只刷新该账号目录（测试端点）；否则全量刷新。 */
+  onAccountsChanged?: (accountId?: string) => Promise<void> | void
   onBridgeChange?: (next: BridgeConfig) => Promise<{ ok: boolean; actualHost?: string; actualPort?: number; message?: string }>
 }
 
@@ -166,7 +167,8 @@ export async function handleMulti(
     try { payload = await readJson(req, BODY_LIMITS.settings) } catch { return json(res, 400, { error: { message: '请求体不是合法 JSON' } }) }
     try {
       const r = await service.testAccount(payload.id ?? accountIdOf(url, payload))
-      await hooks.onAccountsChanged?.()
+      // 只刷新被测账号目录：全量刷新在测试连点/IAM 限流期间会把目录打空。
+      await hooks.onAccountsChanged?.(payload.id ?? accountIdOf(url, payload))
       return json(res, 200, r)
     } catch (e) {
       return json(res, 400, { ok: false, error: { message: String((e as Error)?.message ?? e) } })
@@ -300,7 +302,7 @@ export async function handleMulti(
     const id = accountIdOf(url, body) ?? pickAccount(service)
     if (!id) return json(res, 200, { ok: false, steps: [{ label: '账号', ok: false, detail: '尚未配置账号' }] })
     const r = await service.testAccount(id)
-    await hooks.onAccountsChanged?.()
+    await hooks.onAccountsChanged?.(id)
     return json(res, 200, { ok: r.ok, steps: [{ label: '测试连接', ok: r.ok, detail: r.message ?? '' }], message: r.message, models: r.models })
   }
 

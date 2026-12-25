@@ -19,6 +19,7 @@
 
 import { CodeArtsPanel } from './MultiPanel.tsx'
 import { ComposerChip } from './ComposerChip.tsx'
+import { createEffortObserver, setEffortObserver } from './effortMemory.ts'
 import { SettingsSectionIcon } from './SectionIcon.tsx'
 
 export const name = 'dsh-connect-madao-client'
@@ -254,6 +255,14 @@ const en: Record<string, string> = {
 export function apply(ctx: any): void {
   const namespace = 'settings.madao'
 
+  // 推理等级记忆：观察会话选择折叠，切走再切回时回填上次显式选过的等级。
+  // 服务缺失（旧版 DSH/测试桩）时静默降级。
+  try {
+    setEffortObserver(createEffortObserver(ctx))
+  } catch (err) {
+    console.warn('[dsh-connect-madao] effort observer unavailable:', err)
+  }
+
   try {
     ctx.effect(
       () => ctx.locale.register(namespace, { zh, en }),
@@ -336,7 +345,11 @@ export function apply(ctx: any): void {
           id: 'dsh-connect-madao-chip',
           order: 6,
           locale: namespace,
-          inject: () => ({ t }),
+          // 会话级 slot 的注入回调首参是 sessionId（渲染器声明派生参数）。
+          inject: (...args: unknown[]) => ({
+            t,
+            sessionId: typeof args[0] === 'string' ? args[0] : undefined,
+          }),
         },
         ComposerChip,
       ),
@@ -345,7 +358,6 @@ export function apply(ctx: any): void {
     console.warn('[dsh-connect-madao] composer chip register failed:', err)
   }
 }
-
 
 
 

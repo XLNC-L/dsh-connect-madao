@@ -45,7 +45,7 @@
 | 福利活动（签到 / `confirm` / 多活动白名单 / 到期预警） | ✅ 单测 + 真机验证 |
 | 自动签到（默认关闭 + 开关） | ✅ 真机验证（runs / 节流 / 已领判定） |
 | 设置页、导航图标、插件配置卡片、输入框状态胶囊 | ✅ 两版宿主的插槽注册、静态渲染和卸载测试通过 |
-| 单测总数 | ✅ **222 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
+| 单测总数 | ✅ **224 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
 | 客户端多版本测试 | 在源码目录运行 `npm run test:compat`。测试会在临时目录安装 0.2.2-rc.5 / 0.3.0-rc.4 / 0.4.0-alpha.1 的官方 SlotCore 和对应 React，首次运行需联网。 |
 | 桥接访问控制（拒绝 Origin / Bearer 令牌 / healthz 降级） | ✅ 单测 + 真机鉴权矩阵 5/5 |
 
@@ -121,6 +121,8 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 **不需要手写任何 YAML**，上游上新模型或调价，重启即同步。目录和桥接不变时不会重复注册；更改桥接端口或 API Key 后会更新运行时路由地址。若 profile 里已经声明同名 `madao-plugin` 路由，插件会跳过并记录冲突。
 
 此注册使用 DSH 0.3 的 `piAiProviders.register()` / `replace()` 接口（0.3.0-rc.4 已核对），不调用 ConfigEditor，因此不会撞上 HMR 配置写事务。路由只存在于当前进程：插件停用或卸载时自动移除，DSH 重启后由插件重新注册。缺少 `piAiProviders` 的旧版 DSH 不会自动添加 provider，需要手动配置或升级 DSH。
+
+**provider 稳定性**（0.12.2 起）：路由冲突只认真正携带 pi-ai profile 字段的配置声明——DSH 每次模型选择写入 `agent-default-model` 的 `{provider, model, reasoningEffort}` 只是对路由的引用，不再被误判为声明；账号目录瞬时为空（限流 / 刷新风暴）不会释放路由；注册失败按 30s–5min 退避自愈；「测试连接」只刷新被测账号目录，provider 同步带 500ms 去抖。
 
 ### 3. 验证
 
@@ -285,6 +287,7 @@ lib/              构建产物
     `low` / `high` / `max`（梯度明显：295 → 330 → 684 字）
 
   插件每次启动重新拉取档位列表，并通过 DSH 的 pi-ai 运行时接口更新模型目录。
+- **推理等级记忆**（0.12.2 起）：DSH 的选择器切到别的模型再切回来时，会提交目标模型的目录默认档，上次显式选过的等级被覆盖。插件现在在客户端记住每个模型上次显式选过的等级（localStorage），切回码道模型且当前是默认档时自动回填；选回默认档即清除记忆。该记忆仅对码道路由生效，服务不可用时静默降级。
 - **工具调用（tool_calls）已支持**（0.4.1 起）：早期版本只转发 `content` 和
   `reasoning_content`，把 `tool_calls` 帧整个丢掉了。表现是 `finish_reason: "tool_calls"`
   但 `content` 为空，客户端只看到「有思考、没内容」，于是判定异常并中断 ——

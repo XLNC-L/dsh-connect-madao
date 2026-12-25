@@ -2,6 +2,15 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.12.2 — 2026-12-25
+
+- **修复 provider 点一次签到/测试就消失**：路由冲突检查把任何携带 `config.provider === 'madao-plugin'` 的配置条目都当成「路由已被声明」，而 DSH 每次模型选择都会让 `agent-default-model` 把 `{provider, model, reasoningEffort}` 写进 profile——选过一次码道模型后冲突常驻，注册句柄一旦失效（piAiProviders 服务重建、目录瞬时为空释放）就永久拒绝重注册。现在只把真正携带 pi-ai profile 字段（`baseURL` / `models` / `headers` 等）的配置算作路由声明，纯选择形状一律忽略。
+- **目录瞬时为空不再释放路由**：账号抖动 / IAM 限流期间模型目录会短暂清空，以前每次都直接释放注册，provider 在选择器里闪没且不自愈；现在保留注册，目录恢复后由同步更新。
+- **失败自愈重试**：注册失败（服务缺失 / 目录为空 / 配置冲突）时按 30s 起步、封顶 5min 退避重试，路由恢复不再依赖用户再次点击面板。
+- **同步去抖与测试端点收敛**：provider 同步加 500ms 尾沿去抖；「测试连接」只刷新被测账号目录（以前每次触发全账号刷新，签到 / 测试风暴会把目录打空，进而抖动 provider）。
+- **推理等级记忆（插件侧）**：DSH 选择器切到别的模型再切回时总是提交目标模型的目录默认档，上次显式选过的等级被覆盖；客户端现在观察会话选择折叠，同模型上的等级变化记入 localStorage，切回码道模型且当前是默认档时回填记忆等级，选回默认档即清除。服务缺失时静默降级。
+- **测试**：224 项单测通过（新增冲突收窄、空目录保留、自愈与 agent-default-model 误报用例）；三版 DSH 客户端兼容测试通过。
+
 ## 0.12.1 — 2026-12-25
 
 - **修复自动添加 provider 失败**：此前插件在 Loader 的 HMR 事务内调用 `ConfigEditor` 写 profile，DSH 的 `hmr.runExclusive()` 拒绝嵌套事务，日志反复出现 `HMR transactions cannot be nested`；同一事务上下文会沿定时器/Promise 传播，原有重试也无法成功。

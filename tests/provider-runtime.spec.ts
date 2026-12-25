@@ -109,18 +109,25 @@ test('模型与桥接变化使用 replace，不重复注册', () => {
   assert.equal(f.live()[0].profile.headers.Authorization, 'Bearer new-token')
 })
 
-test('模型为空时释放路由，恢复后重新注册', () => {
+test('模型目录瞬时为空时保留注册，恢复后更新', () => {
   const f = fixture()
   const provider = new MadaoRuntimeProvider(f.ctx)
   provider.sync(models(), bridge)
 
-  assert.deepEqual(provider.sync([], bridge), { updated: true, conflict: false, mechanism: 'runtime' })
-  assert.equal(f.stats.released, 1)
-  assert.equal(f.live().length, 0)
-
-  assert.deepEqual(provider.sync(models(), bridge), { updated: true, conflict: false, mechanism: 'runtime' })
-  assert.equal(f.stats.register, 2)
+  // 目录抖动（账号限流/刷新风暴）不应释放路由：宁可短暂展示旧模型，
+  // 也不要让选择器里的 provider 闪没。
+  const kept = provider.sync([], bridge)
+  assert.equal(kept.updated, false)
+  assert.equal(kept.mechanism, 'runtime')
+  assert.equal(f.stats.released, 0)
   assert.equal(f.live().length, 1)
+
+  // 目录恢复：同一实例继续 replace，不重新注册
+  const [changedModel] = models()
+  provider.sync([{ ...changedModel, displayName: 'GLM-5.3-renamed' }], bridge)
+  assert.equal(f.stats.register, 1)
+  assert.equal(f.stats.replace, 1)
+  assert.equal(f.live()[0].profile.models[0].name, 'GLM-5.3-renamed')
 })
 
 test('piAiProviders 服务未就绪时等待，不报错也不写配置', () => {
@@ -141,7 +148,8 @@ test('piAiProviders 服务未就绪时等待，不报错也不写配置', () => 
 
 test('已有其它插件声明同名路由时跳过，不覆盖用户配置', () => {
   const cases = [
-    [{ entry: { options: { id: 'other-row', config: { provider: PROVIDER_ROUTE } } }, inherited: {} }],
+    // 携带 pi-ai profile 字段 = 真正的路由声明
+    [{ entry: { options: { id: 'other-row', config: { provider: PROVIDER_ROUTE, baseURL: 'https://user.invalid/v1' } } }, inherited: {} }],
     [{
       entry: { options: { id: 'llm-pi-ai', config: { providers: { [PROVIDER_ROUTE]: { baseURL: 'https://user.invalid/v1' } } } } },
       inherited: {},
@@ -161,6 +169,36 @@ test('已有其它插件声明同名路由时跳过，不覆盖用户配置', ()
     assert.equal(f.stats.register, 0)
     assert.equal(f.stats.configWrites, 0)
   }
+})
+
+test('纯选择形状的配置条目（agent-default-model）不算路由声明', () => {
+  // agent-default-model 每次模型选择都会把 {provider, model, reasoningEffort}
+  // 写进 profile；把它误判为声明会让插件永久拒绝注册。
+  const editorRows = [
+    { entry: { options: { id: 'agent-default-model', config: { provider: PROVIDER_ROUTE, model: 'madao-plugin.acc_a.glm-5.3', reasoningEffort: 'high' } } }, inherited: {} },
+    { entry: { options: { id: 'llm-pi-ai', config: {} } }, inherited: {} },
+  ]
+  const f = fixture({ editorRows })
+  const provider = new MadaoRuntimeProvider(f.ctx)
+  const result = provider.sync(models(), bridge)
+  assert.deepEqual(result, { updated: true, conflict: false, mechanism: 'runtime' })
+  assert.equal(f.stats.register, 1)
+  assert.equal(f.stats.configWrites, 0)
+})
+
+test('配置冲突解除后同步自愈', () => {
+  // 冲突期间注册失败；声明移除后，下一次同步（重试或外部触发）即可注册。
+  const blocked = fixture({
+    editorRows: [{ entry: { options: { id: 'llm-pi-ai', config: { providers: { [PROVIDER_ROUTE]: { baseURL: 'https://user.invalid/v1' } } } } }, inherited: {} }],
+  })
+  const provider = new MadaoRuntimeProvider(blocked.ctx)
+  assert.equal(provider.sync(models(), bridge).conflict, true)
+  assert.equal(blocked.stats.register, 0)
+
+  const recovered = fixture()
+  const provider2 = new MadaoRuntimeProvider(recovered.ctx)
+  assert.equal(provider2.sync(models(), bridge).updated, true)
+  assert.equal(recovered.stats.register, 1)
 })
 
 test('配置检查抛错时保守跳过', () => {

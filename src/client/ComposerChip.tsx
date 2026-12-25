@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { bridgeJson } from './bridge.ts'
+import { observeEfforts } from './effortMemory.ts'
 import { getSettings, loadSettings, subscribeSettings } from './settings.ts'
 
 /** 状态胶囊：同时展示所有已设置账号的状态，不再只显示单账号。 */
-export interface ChipProps { t: (key: string) => string }
+export interface ChipProps {
+  t: (key: string) => string
+  /** 会话 id（会话级 slot 由渲染器注入）；用于推理等级记忆观察。 */
+  sessionId?: string
+}
 
 interface StatusAccount {
   id: string
@@ -42,13 +47,19 @@ function fmtTime(ms: number | null | undefined): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-export function ComposerChip({ t }: ChipProps) {
+export function ComposerChip({ t, sessionId }: ChipProps) {
   const [visible, setVisible] = useState(getSettings().composerChip)
   useEffect(() => {
     const stop = subscribeSettings((next) => setVisible(next.composerChip))
     void loadSettings()
     return stop
   }, [])
+
+  // 推理等级记忆：订阅本会话的模型选择折叠（切走再切回时回填上次显式选过的等级）。
+  useEffect(() => {
+    if (!sessionId) return
+    return observeEfforts(sessionId)
+  }, [sessionId])
 
   const [accounts, setAccounts] = useState<StatusAccount[]>([])
   const [open, setOpen] = useState(false)
