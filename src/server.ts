@@ -26,6 +26,8 @@ import { claimAllCheckins, claimCheckin, queryCheckin, type CheckinState } from 
 import { chatLog, logDir, summarizeMessages } from './protocol/log.ts'
 import { patchSettings, readSettings } from './settings.ts'
 import { decideRequest } from './bridge-auth.ts'
+import type { AccountService } from './accounts-service.ts'
+import { handleMulti, multiHealthz } from './multi-api.ts'
 import { backoffDelayMs, shouldLogFailure } from './retry.ts'
 import type { AutoCheckinScheduler } from './auto-checkin.ts'
 
@@ -38,6 +40,14 @@ export interface ServerOptions {
   credentialPath?: string
   /** 启动时已发现的模型清单；不传则用兜底清单 */
   models?: ModelInfo[]
+  /** 多账号服务；存在时启用多账号路由 */
+  accounts?: AccountService
+  /** 当前接受的桥接令牌（宽限期时可多个） */
+  bridgeTokens?: string[]
+  /** 账号/模型变更后由宿主重新同步 provider */
+  onAccountsChanged?: () => Promise<void> | void
+  /** 修改桥接监听设置；返回实际生效地址或错误 */
+  onBridgeChange?: (next: { host: string; port: number; apiKey: string }) => Promise<{ ok: boolean; actualHost?: string; actualPort?: number; message?: string }>
 }
 
 export interface RunningServer {
@@ -63,6 +73,12 @@ interface Ctx {
   loadError: string | null
   /** 当前生效的模型清单（网关发现结果，或兜底） */
   models: ModelInfo[]
+  /** 多账号服务；存在时走多账号路由 */
+  accounts?: AccountService
+  /** 当前接受的桥接令牌（宽限期时可多个） */
+  bridgeTokens?: string[]
+  onAccountsChanged?: () => Promise<void> | void
+  onBridgeChange?: (next: { host: string; port: number; apiKey: string }) => Promise<{ ok: boolean; actualHost?: string; actualPort?: number; message?: string }>
   /** 上次用于构造 client 的凭证引用，用于判断是否需要重建 */
   lastCreds?: unknown
   /** 自动签到调度器（由 index.ts 在桥接起来后挂上并启动） */
@@ -326,9 +342,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     stsRetryAt: 0,
     credFailures: 0,
     credRetryAt: 0,
+    ...(opts.accounts ? { accounts: opts.accounts } : {}),
+    ...(opts.bridgeTokens ? { bridgeTokens: opts.bridgeTokens } : {}),
+    ...(opts.onAccountsChanged ? { onAccountsChanged: opts.onAccountsChanged } : {}),
+    ...(opts.onBridgeChange ? { onBridgeChange: opts.onBridgeChange } : {}),
   }
 
-  await loadClientInto(ctx, opts)
+  if (!opts.accounts) await loadClientInto(ctx, opts)
 
   const server = createServer((req, res) => {
     handle(req, res, ctx).catch((err) => {
@@ -373,7 +393,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Prom
   const decision = decideRequest(req.method, url.pathname, {
     ...(typeof req.headers.origin === 'string' ? { origin: req.headers.origin } : {}),
     ...(typeof req.headers.authorization === 'string' ? { authorization: req.headers.authorization } : {}),
-  })
+  }, ctx.bridgeTokens ?? undefined)
   if (decision.kind === 'reject') {
     return json(res, decision.status, { error: { message: decision.message, type: decision.type } })
   }
@@ -384,7 +404,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Prom
     return
   }
   if (decision.kind === 'healthz') {
-    return json(res, 200, await healthz(ctx, { minimal: decision.minimal }))
+    return json(res, 200, ctx.accounts
+      ? await multiHealthz(ctx.accounts, { minimal: decision.minimal })
+      : await healthz(ctx, { minimal: decision.minimal }))
+  }
+  if (ctx.accounts) {
+    return handleMulti(req, res, url, ctx.accounts, {
+      ...(ctx.onAccountsChanged ? { onAccountsChanged: ctx.onAccountsChanged } : {}),
+      ...(ctx.onBridgeChange ? { onBridgeChange: ctx.onBridgeChange } : {}),
+    })
   }
 
   // 界面设置：输入框胶囊显隐、自动签到开关。
@@ -778,6 +806,7 @@ export async function chatCompletion(
   client: MadaoClient,
   rawBody: ChatRequestBody,
   ctxModels: ModelInfo[],
+  sessionId?: string,
 ): Promise<void> {
   // 桥接只转发文本。带上图片就明确拒绝，避免 flattenContent 静默吃掉。
   // 图片（image_url）现在是支持的：网关实测能真正看到图。
@@ -967,9 +996,10 @@ export async function chatCompletion(
 
   // 标 busy / idle 让码道的并发名额及时释放（上限 3 个）。
   // 失败静默：心跳只是优化，不能影响对话本身。
-  void client.heartbeat('busy')
+  const userSessionId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined
+  void client.heartbeat('busy', userSessionId)
   const markIdle = () => {
-    void client.heartbeat('idle')
+    void client.heartbeat('idle', userSessionId)
   }
 
   // 上游取消链路：客户端一断开就 abort，网关那边的生成随之中断。
@@ -990,7 +1020,7 @@ export async function chatCompletion(
 
   let up: ReadableStream<Uint8Array>
   try {
-    up = await client.chatStream(upstreamBody, {}, upstreamAbort.signal)
+    up = await client.chatStream(upstreamBody, userSessionId ? { 'user-session-id': userSessionId } : {}, upstreamAbort.signal)
   } catch (err) {
     req.off('close', onClientClose)
     markIdle()
@@ -1557,7 +1587,7 @@ async function runSelfTest(ctx: Ctx): Promise<unknown> {
 }
 
 /** 请求体超限。单独成类，好让调用方区分「太大」和「不是合法 JSON」。 */
-class BodyTooLarge extends Error {
+export class BodyTooLarge extends Error {
   // 不用 TS 参数属性（`constructor(readonly limit)`）：Node 的
   // `--experimental-strip-types` 是 strip-only 模式，不支持语法糖。
   readonly limit: number
@@ -1569,7 +1599,7 @@ class BodyTooLarge extends Error {
 }
 
 /** 各入口的请求体上限。聊天给足余量（9.5MB 的业务守卫在更上层），其它入口只该收小 JSON。 */
-const BODY_LIMITS = {
+export const BODY_LIMITS = {
   chat: 12 * 1024 * 1024,
   settings: 64 * 1024,
   credentials: 8 * 1024,
@@ -1585,7 +1615,7 @@ const BODY_LIMITS = {
  * 超限时 `req.destroy()` 是必要的：不销毁的话连接会停在半读状态，客户端
  * 还在发，服务端已经不收了。
  */
-function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
+export function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
@@ -1617,7 +1647,7 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
   })
 }
 
-function json(res: ServerResponse, status: number, payload: unknown): void {
+export function json(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload)
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -1627,9 +1657,6 @@ function json(res: ServerResponse, status: number, payload: unknown): void {
   })
   res.end(body)
 }
-
-
-
 
 
 

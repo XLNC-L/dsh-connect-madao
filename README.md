@@ -6,18 +6,30 @@
 
 支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时合并、可选的自动签到（默认关闭）。
 
+## 多账号（0.12.0）
+
+- 多账号仅通过 AK/SK 登录，数量不限；环境变量、码道客户端登录态各最多保留一个只读特殊账号。
+- 备注名 1–16 位英文字母/数字，默认从 `madao1` 递增；每个账号独立 AK/SK、STS、会话与签到调度。
+- 每个账号有各自完整模型目录（N 账号 × M 模型），模型显示名为“原名-备注名”；内部 id 为 `madao-plugin.<accountId>.<modelId>`，改备注名不影响已有会话引用。
+- 模型页支持按账号开关模型，并支持“从上游刷新模型”重新拉取网关目录并更新本地缓存与 provider。
+- 设置页可修改本地桥接监听 IP、端口与 API Key（默认 `127.0.0.1:8765` / `bridge-local`）；保存后运行中重绑定，端口占用时自动回退并提示实际端口，无需重启 DSH。
+- provider 路由名改为 `madao-plugin`；0.3+/0.4 使用 `@deepseek-ai/dsh-llm-pi-ai/provider` 行自动注册，0.2.2 回退写 `providers` 字典。
+- 不会自动删除旧的 `madao` provider 路由（它可能由其它插件写入）；需要清理时请在 DSH 模型设置中自行移除。
+- 旧会话因 provider/模型 id 变更需重新选择模型；旧全局自动签到设置不迁移，新账号默认 `09:00 ± 02:00` 且签到默认关闭。
+
 **[npm](https://www.npmjs.com/package/dsh-connect-madao) · [离线安装包](https://github.com/XLNC-L/dsh-connect-madao/releases/latest) · [安装指南](./INSTALL.md) · [常见问题](./FAQ.md) · [更新日志](./CHANGELOG.md)**
 
 ## 安装与兼容性
 
 在 DSH 的 **插件 → 添加插件** 中输入 `dsh-connect-madao`，安装后重启 DSH。已安装的用户可以单独更新插件，保留原有宿主和设置。
 
-以下是 [0.11.2](https://github.com/XLNC-L/dsh-connect-madao/releases/tag/v0.11.2) 的验证范围。
+以下是 0.12.0 的验证范围。
 
 | DSH 版本 | 客户端 | 已验证 |
 |---|---|---|
 | 0.2.2-rc.5 | React 18 | 桌面版实际对话，Web 版启动、模型注册、状态胶囊和设置接口 |
 | 0.3.0-rc.4 | React 19 | Web 版启动、内置模型注册、状态胶囊和设置接口。尚未验证真实上游对话 |
+| 0.4.0-alpha.1 | React 19 | 客户端插槽/兼容测试通过；provider 行注册与多账号 API 需实机复核 |
 
 ---
 
@@ -32,8 +44,8 @@
 | 福利活动（签到 / `confirm` / 多活动白名单 / 到期预警） | ✅ 单测 + 真机验证 |
 | 自动签到（默认关闭 + 开关） | ✅ 真机验证（runs / 节流 / 已领判定） |
 | 设置页、导航图标、插件配置卡片、输入框状态胶囊 | ✅ 两版宿主的插槽注册、静态渲染和卸载测试通过 |
-| 单测总数 | ✅ **200 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
-| 客户端双版本测试 | 在源码目录运行 `npm run test:compat`。测试会在临时目录安装两版官方 SlotCore 和对应的 React，首次运行需联网。 |
+| 单测总数 | ✅ **217 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
+| 客户端多版本测试 | 在源码目录运行 `npm run test:compat`。测试会在临时目录安装 0.2.2-rc.5 / 0.3.0-rc.4 / 0.4.0-alpha.1 的官方 SlotCore 和对应 React，首次运行需联网。 |
 | 桥接访问控制（拒绝 Origin / Bearer 令牌 / healthz 降级） | ✅ 单测 + 真机鉴权矩阵 5/5 |
 
 **已实测打通**：`doctor` 四步全绿，HTTP 流式返回 `reasoning_content` + `content` + `[DONE]`，非流式返回完整 JSON。

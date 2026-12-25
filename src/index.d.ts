@@ -24,7 +24,7 @@ export interface PluginContext {
 export interface MadaoConfig {
   /** 置为 false 时不启动桥接服务 */
   enabled?: boolean
-  /** 桥接监听端口，默认 8765 */
+  /** 旧版本桥接端口；首次迁移时作为 bridge.port 初值 */
   port?: number
   /** 覆盖默认网关地址 */
   gateway?: string
@@ -37,7 +37,7 @@ export interface MadaoConfig {
 }
 
 /** provider 在 DSH 里的渠道键。 */
-export declare const PROVIDER: 'madao'
+export declare const PROVIDER: 'madao-plugin'
 
 export declare const name: 'dsh-connect-madao'
 

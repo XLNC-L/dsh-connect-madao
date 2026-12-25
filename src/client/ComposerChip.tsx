@@ -1,63 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { bridgeJson, type HealthPayload } from './bridge.ts'
+import { bridgeJson } from './bridge.ts'
 import { getSettings, loadSettings, subscribeSettings } from './settings.ts'
 
-/**
- * 码道状态胶囊。
- *
- * 折叠态：绿点 + 「码道」+ 剩余积分，尽量不占输入框空间。
- * 展开态：只展示**账号**与**额度**两件事。
- *
- * AK / STS / keyId 这类凭证细节刻意不放在这里 ——
- * 它们属于插件设置页的「账号」标签，浮层保持干净。
- *
- * 只读组件：数据来自桥接服务的 /diag/account 与 /diag/test。
- */
+/** 状态胶囊：同时展示所有已设置账号的状态，不再只显示单账号。 */
+export interface ChipProps { t: (key: string) => string }
 
-export interface ChipProps {
-  t: (key: string) => string
+interface StatusAccount {
+  id: string
+  remark: string
+  enabled: boolean
+  source: string
+  status: { state: string; message?: string; stsExpiresAt?: number | null }
+  stsExpiresAt?: number | null
+  lastCheckin?: { lastResult?: string | null; lastMessage?: string | null; lastRunAt?: number | null }
 }
 
-interface PkgCredit {
-  amount: number
-  used: number
-  remain: number
+function colorOf(a: StatusAccount): string {
+  if (!a.enabled) return '#81858c'
+  const s = a.status?.state
+  if (s === 'ok') return '#2ea043'
+  if (s === 'temporary') return '#d29922'
+  if (s === 'error' || s === 'expired' || s === 'missing') return '#d1242f'
+  return '#d29922'
 }
 
-interface AccountInfo {
-  ok: boolean
-  stage?: string
-  error?: string
-  account?: string
-  userId?: string
-  roles?: string[]
-  credit?: {
-    total: number
-    used: number
-    remain: number
-    basic?: PkgCredit
-    bonus?: PkgCredit
-    onDemand?: PkgCredit
-    totalTokens?: number
-  }
+function stateText(a: StatusAccount): string {
+  if (!a.enabled) return '已禁用'
+  const s = a.status?.state
+  if (s === 'ok') return '已登录'
+  if (s === 'temporary') return '临时登录态'
+  if (s === 'expired') return '已过期'
+  if (s === 'error') return '错误'
+  if (s === 'missing') return '凭证缺失'
+  return '未验证'
 }
 
-interface TestStep {
-  name: string
-  ok: boolean
-  detail?: string
-  ms?: number
-}
-
-function fmt(n: number | undefined): string {
-  if (typeof n !== 'number' || !Number.isFinite(n)) return '—'
-  return n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+function fmtTime(ms: number | null | undefined): string {
+  if (!ms) return '—'
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 export function ComposerChip({ t }: ChipProps) {
-  // 「设置 → 界面」里关掉胶囊时，整块直接不渲染（slot 会留空）。
-  // 与面板共用同一个 store，所以在设置页改完，这里立刻跟变化。
   const [visible, setVisible] = useState(getSettings().composerChip)
   useEffect(() => {
     const stop = subscribeSettings((next) => setVisible(next.composerChip))
@@ -65,45 +50,26 @@ export function ComposerChip({ t }: ChipProps) {
     return stop
   }, [])
 
-  const [health, setHealth] = useState<HealthPayload | null>(null)
-  const [account, setAccount] = useState<AccountInfo | null>(null)
+  const [accounts, setAccounts] = useState<StatusAccount[]>([])
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [steps, setSteps] = useState<TestStep[] | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
 
-  const refreshHealth = useCallback(async () => {
+  const refresh = useCallback(async () => {
     try {
-      setHealth(await bridgeJson<HealthPayload>('/healthz'))
+      const r = await bridgeJson<{ accounts: StatusAccount[] }>('/accounts/status', 20_000)
+      setAccounts(r.accounts ?? [])
     } catch {
-      setHealth({ ok: false, stage: 'offline' })
-    }
-  }, [])
-
-  const refreshAccount = useCallback(async () => {
-    try {
-      setAccount(await bridgeJson<AccountInfo>('/diag/account', 20_000))
-    } catch (e) {
-      setAccount({ ok: false, stage: 'offline', error: String(e) })
+      // 桥接离线时保留上一次的值，不闪现错误界面
     }
   }, [])
 
   useEffect(() => {
-    let alive = true
-    refreshHealth()
-    const timer = setInterval(() => {
-      if (alive) refreshHealth()
-    }, 60_000)
-    return () => {
-      alive = false
-      clearInterval(timer)
-    }
-  }, [refreshHealth])
-
-  // 展开时才查额度，避免每分钟都打额度接口
-  useEffect(() => {
-    if (open) void refreshAccount()
-  }, [open, refreshAccount])
+    void refresh()
+    const timer = setInterval(() => { void refresh() }, 30_000)
+    return () => clearInterval(timer)
+  }, [refresh])
 
   useEffect(() => {
     if (!open) return
@@ -114,112 +80,52 @@ export function ComposerChip({ t }: ChipProps) {
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
 
-  /**
-   * 唯一按钮：测账号 + 刷额度。
-   *
-   * 走 /diag/test 全链路（STS → 协商 → 模型 → 额度），
-   * 它顺便把额度重新读了一遍，所以不需要第二个「刷新」按钮。
-   */
-  const testAndRefresh = useCallback(async () => {
-    setBusy(true)
-    setSteps(null)
+  const testOne = useCallback(async (id: string) => {
+    setBusy(true); setMessage(null)
     try {
-      const r = await bridgeJson<{ ok: boolean; steps: TestStep[] }>('/diag/test', 90_000)
-      setSteps(r.steps ?? [])
-      void refreshHealth()
-      void refreshAccount()
+      const r = await bridgeJson<any>(`/diag/test?account=${encodeURIComponent(id)}`, 90_000)
+      setMessage(r.ok ? '测试通过' : `测试失败：${r.message ?? ''}`)
+      await refresh()
     } catch (e) {
-      setSteps([{ name: t('chip.test'), ok: false, detail: String(e) }])
-    } finally {
-      setBusy(false)
-    }
-  }, [refreshAccount, refreshHealth, t])
-
-  const state = health?.ok ? 'ready' : health ? 'fail' : 'idle'
-  const label = state === 'ready' ? t('chip.ready') : t('chip.idle')
-  const credit = account?.credit
+      setMessage(`测试失败：${String((e as Error)?.message ?? e)}`)
+    } finally { setBusy(false) }
+  }, [refresh])
 
   if (!visible) return null
 
   return (
     <div ref={boxRef} style={{ position: 'relative', display: 'inline-flex' }}>
-      <button style={S.chip(state)} onClick={() => setOpen((v) => !v)} title={t('meta.title')}>
-        <span style={S.dot(state)} />
-        {label}
-        {credit ? <span style={S.mini}>{fmt(credit.remain)}</span> : null}
+      <button style={S.chip} onClick={() => { setOpen((v) => !v); if (!open) void refresh() }} title="码道账号状态">
+        {accounts.length === 0 ? (
+          <><span style={S.dot('#81858c')} />{t('chip.idle')} · 未配置</>
+        ) : accounts.map((a) => (
+          <span key={a.id} style={S.item} title={`${a.remark}：${stateText(a)}${a.status?.message ? ` · ${a.status.message}` : ''}`}>
+            <span style={S.dot(colorOf(a))} />
+            <span>{a.remark}</span>
+          </span>
+        ))}
       </button>
 
       {open && (
         <div style={S.pop}>
-          {/* ── 账号 ───────────────────────────── */}
-          <div style={S.head}>
-            <span style={{ fontWeight: 600 }}>{t('chip.account')}</span>
-            <span style={S.badge(!!health?.ok)}>{health?.ok ? t('chip.online') : t('chip.offline')}</span>
-          </div>
-          <div style={S.account}>
-            <span style={S.avatar}>{(account?.account ?? '?').slice(0, 1).toUpperCase()}</span>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-              <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{account?.account ?? '—'}</span>
-              {account?.roles?.length ? <span style={S.sub}>{account.roles.join(', ')}</span> : null}
-            </div>
-          </div>
-
-          <div style={S.sep} />
-
-          {/* ── 额度 ───────────────────────────── */}
-          <div style={S.head}>
-            <span style={{ fontWeight: 600 }}>{t('chip.credit')}</span>
-          </div>
-          {credit ? (
-            <>
-              <div style={S.big}>
-                {fmt(credit.remain)}
-                <span style={S.bigUnit}> / {fmt(credit.total)}</span>
-              </div>
-              <div style={S.kv}>
-                <span style={S.k}>{t('chip.used')}</span>
-                <span style={S.mono}>{fmt(credit.used)}</span>
-                {credit.bonus ? (
-                  <>
-                    <span style={S.k}>{t('chip.bonus')}</span>
-                    <span style={S.mono}>{fmt(credit.bonus.remain)}</span>
-                  </>
-                ) : null}
-                {credit.basic ? (
-                  <>
-                    <span style={S.k}>{t('chip.basic')}</span>
-                    <span style={S.mono}>{fmt(credit.basic.remain)}</span>
-                  </>
-                ) : null}
-              </div>
-            </>
-          ) : (
-            <div style={S.hint}>{account?.error ?? t('chip.noCredit')}</div>
-          )}
-
-          <div style={S.sep} />
-
-          <button style={S.testBtn(busy)} disabled={busy} onClick={() => void testAndRefresh()}>
-            {busy ? t('chip.testing') : t('chip.testRefresh')}
-          </button>
-
-          {steps && (
-            <div style={S.steps}>
-              {steps.map((s) => (
-                <div key={s.name} style={S.stepRow}>
-                  <span style={{ color: s.ok
-                      ? 'var(--dsw-alias-state-success-primary, #2ea043)'
-                      : 'var(--dsw-alias-state-error-primary, #d1242f)' }}>
-                    {s.ok ? '✓' : '✗'}
-                  </span>
-                  <span style={{ flex: 1 }}>{s.name}</span>
-                  <span style={S.stepDetail} title={s.detail}>
-                    {s.detail ?? (s.ms ? `${s.ms}ms` : '')}
-                  </span>
+          <div style={S.head}><b>码道账号</b><span style={{ opacity: .6 }}>{accounts.length} 个已设置</span></div>
+          {accounts.length === 0 && <div style={S.hint}>尚未配置账号，请在设置页“账号”中新增。</div>}
+          {accounts.map((a) => (
+            <div key={a.id} style={S.row}>
+              <span style={S.dot(colorOf(a))} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontFamily: 'monospace', fontSize: 12 }}>{a.remark}</div>
+                <div style={S.sub}>
+                  {stateText(a)} · STS {a.stsExpiresAt ?? a.status?.stsExpiresAt ? fmtTime(a.stsExpiresAt ?? a.status?.stsExpiresAt) : '未换取'}
                 </div>
-              ))}
+                {a.lastCheckin?.lastResult && <div style={S.sub}>签到：{a.lastCheckin.lastResult}{a.lastCheckin.lastMessage ? ` · ${a.lastCheckin.lastMessage}` : ''}</div>}
+                {a.status?.message && <div style={S.sub}>{a.status.message}</div>}
+              </div>
+              <button style={S.miniBtn} disabled={busy} onClick={() => void testOne(a.id)}>测试</button>
             </div>
-          )}
+          ))}
+          {message && <div style={S.msg}>{message}</div>}
+          <div style={S.foot}><button style={S.miniBtn} onClick={() => void refresh()}>刷新状态</button></div>
         </div>
       )}
     </div>
@@ -227,102 +133,15 @@ export function ComposerChip({ t }: ChipProps) {
 }
 
 const S = {
-  chip: (state: string) =>
-    ({
-      display: 'inline-flex',
-      alignItems: 'center',
-      gap: 5,
-      height: 26,
-      padding: '0 9px',
-      borderRadius: 13,
-      border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))',
-      background: 'transparent',
-      color: 'var(--dsw-alias-label-primary, #0f1115)',
-      fontSize: 12,
-      cursor: 'pointer',
-      opacity: state === 'idle' ? 0.6 : 1,
-    }) as React.CSSProperties,
-  dot: (state: string) =>
-    ({
-      width: 6,
-      height: 6,
-      borderRadius: '50%',
-      background:
-        state === 'ready'
-          ? 'var(--dsw-alias-state-success-primary, #2ea043)'
-          : state === 'fail'
-            ? 'var(--dsw-alias-state-error-primary, #d1242f)'
-            : 'var(--dsw-alias-label-tertiary, #81858c)',
-    }) as React.CSSProperties,
-  mini: {
-    marginLeft: 2,
-    paddingLeft: 6,
-    borderLeft: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))',
-    fontFamily: 'monospace',
-    fontSize: 11,
-    color: 'var(--dsw-alias-label-secondary, #61666b)',
-  } as React.CSSProperties,
-  pop: {
-    position: 'absolute',
-    bottom: 'calc(100% + 8px)',
-    right: 0,
-    width: 288,
-    padding: 12,
-    borderRadius: 10,
-    border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))',
-    background: 'var(--dsw-alias-bg-layer-3, #ffffff)',
-    boxShadow: '0 8px 28px rgba(0,0,0,.45)',
-    color: 'var(--dsw-alias-label-primary, #0f1115)',
-    fontSize: 12,
-    zIndex: 50,
-  } as React.CSSProperties,
-  head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 } as React.CSSProperties,
-  badge: (ok: boolean) =>
-    ({
-      fontSize: 10,
-      padding: '1px 6px',
-      borderRadius: 8,
-      background: ok
-        ? 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 16%, transparent)'
-        : 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #d1242f) 16%, transparent)',
-      color: ok
-        ? 'var(--dsw-alias-state-success-primary, #2ea043)'
-        : 'var(--dsw-alias-state-error-primary, #d1242f)',
-    }) as React.CSSProperties,
-  account: { display: 'flex', alignItems: 'center', gap: 8 } as React.CSSProperties,
-  avatar: {
-    width: 26,
-    height: 26,
-    borderRadius: '50%',
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    background: 'var(--dsw-alias-bg-layer-2, #f4f5f7)',
-    fontSize: 12,
-    fontWeight: 600,
-    flexShrink: 0,
-  } as React.CSSProperties,
-  sub: { fontSize: 10, opacity: 0.5 } as React.CSSProperties,
-  kv: { display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '3px 10px', alignItems: 'center' } as React.CSSProperties,
-  k: { opacity: 0.6, fontSize: 11 } as React.CSSProperties,
-  mono: { fontFamily: 'monospace', fontSize: 11 } as React.CSSProperties,
-  big: { fontSize: 22, fontWeight: 600, fontVariantNumeric: 'tabular-nums', marginBottom: 5 } as React.CSSProperties,
-  bigUnit: { fontSize: 12, fontWeight: 400, opacity: 0.55 } as React.CSSProperties,
-  sep: { height: 1, background: 'var(--dsw-alias-border-l2, rgba(0,0,0,.1))', margin: '10px 0' } as React.CSSProperties,
-  hint: { fontSize: 11, opacity: 0.6, lineHeight: 1.5 } as React.CSSProperties,
-  testBtn: (busy: boolean) =>
-    ({
-      width: '100%',
-      height: 30,
-      borderRadius: 7,
-      border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))',
-      background: 'var(--dsw-alias-bg-layer-2, #f4f5f7)',
-      color: 'var(--dsw-alias-label-primary, #0f1115)',
-      fontSize: 12,
-      cursor: busy ? 'default' : 'pointer',
-      opacity: busy ? 0.6 : 1,
-    }) as React.CSSProperties,
-  steps: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 3 } as React.CSSProperties,
-  stepRow: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 } as React.CSSProperties,
-  stepDetail: { opacity: 0.55, fontFamily: 'monospace', fontSize: 10, maxWidth: 140, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as React.CSSProperties,
+  chip: { display: 'inline-flex', alignItems: 'center', gap: 8, height: 28, padding: '0 9px', borderRadius: 14, border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))', background: 'transparent', color: 'var(--dsw-alias-label-primary, #0f1115)', fontSize: 12, cursor: 'pointer', maxWidth: 520, overflow: 'hidden' } as const,
+  item: { display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' as const, fontFamily: 'monospace', fontSize: 11 },
+  dot: (c: string) => ({ width: 7, height: 7, borderRadius: '50%', background: c, flex: '0 0 auto' }) as const,
+  pop: { position: 'absolute' as const, bottom: '100%', left: 0, marginBottom: 8, width: 340, maxHeight: 360, overflow: 'auto' as const, padding: 10, borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))', background: 'var(--dsw-alias-bg-layer-2, #f4f5f7)', color: 'var(--dsw-alias-label-primary, #0f1115)', boxShadow: '0 8px 24px rgba(0,0,0,.18)', zIndex: 50 },
+  head: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 600, fontSize: 12, marginBottom: 8 } as const,
+  row: { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '7px 0', borderTop: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))' } as const,
+  sub: { fontSize: 11, color: 'var(--dsw-alias-label-secondary, #61666b)', wordBreak: 'break-all' as const },
+  hint: { fontSize: 11, color: 'var(--dsw-alias-label-secondary, #61666b)', lineHeight: 1.6 },
+  miniBtn: { padding: '2px 7px', borderRadius: 5, border: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))', background: 'transparent', color: 'inherit', fontSize: 11, cursor: 'pointer', flex: '0 0 auto' } as const,
+  msg: { fontSize: 11, marginTop: 6, color: 'var(--dsw-alias-label-secondary, #61666b)' },
+  foot: { display: 'flex', justifyContent: 'flex-end', marginTop: 8 } as const,
 }

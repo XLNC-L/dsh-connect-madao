@@ -17,7 +17,7 @@
  *   conversation.input.right — 输入框右侧（状态胶囊）
  */
 
-import { CodeArtsPanel } from './Panel.tsx'
+import { CodeArtsPanel } from './MultiPanel.tsx'
 import { ComposerChip } from './ComposerChip.tsx'
 import { SettingsSectionIcon } from './SectionIcon.tsx'
 
@@ -345,7 +345,6 @@ export function apply(ctx: any): void {
     console.warn('[dsh-connect-madao] composer chip register failed:', err)
   }
 }
-
 
 
 

@@ -1,18 +1,18 @@
 /**
- * Host plugin: start the loopback OpenAI bridge, merge its model catalog into
- * DSH through ConfigEditor while preserving existing provider routes, and
- * register the authenticated remote settings forwarder.
+ * Host plugin：多账号码道连接器。
+ *
+ * 启动本地 OpenAI 桥接；通过 ConfigEditor 自动添加/更新
+ * `madao-plugin` provider（0.3+ 用 provider 行，0.2.2 回退 providers 字典）；
+ * 注册同源远程转发；每账号独立签到调度。
  */
-import { borrowClient, startServer, type RunningServer } from './server.ts'
-import { createAutoCheckinScheduler, emptyAutoCheckinState } from './auto-checkin.ts'
-import { loadCredentials, DEFAULT_CRED_PATH } from './credentials.ts'
-import { StsProvider } from './sts-provider.ts'
-import { MadaoClient } from './client.ts'
-import { discoverModels, FALLBACK_MODELS, type ModelInfo } from './models.ts'
-import { readModelsCache, writeModelsCache } from './models-cache.ts'
+import { startServer, type RunningServer } from './server.ts'
+import { AccountService } from './accounts-service.ts'
+import { CheckinScheduler } from './accounts-checkin.ts'
+import { FALLBACK_MODELS } from './models.ts'
 import { scheduleRetry, isRetryableProviderError, type RetryHandle } from './retry.ts'
-import { syncMadaoProviderConfig } from './provider-profile.ts'
+import { PROVIDER_ROUTE, syncMadaoProviderRow } from './provider-profile.ts'
 import { registerRemoteBridge } from './remote-bridge.ts'
+import { DEFAULT_CRED_PATH } from './credentials.ts'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -20,7 +20,7 @@ import { homedir } from 'node:os'
 export const name = 'dsh-connect-madao'
 export const inject: string[] = ['connection', 'configEditor']
 
-export const PROVIDER = 'madao'
+export const PROVIDER = PROVIDER_ROUTE
 
 /** 启动诊断落盘，便于在没有 console 的宿主环境里定位问题。 */
 function diag(line: string): void {
@@ -36,12 +36,24 @@ function diag(line: string): void {
 
 export interface MadaoConfig {
   enabled?: boolean
+  /** 旧单账号配置；迁移时作为 bridge.port 初值 */
   port?: number
   gateway?: string
   ak?: string
   sk?: string
   /** 是否在启动时从网关刷新目录；false 使用兜底目录（默认 true） */
   autoSyncModels?: boolean
+}
+
+interface ActualBridge { host: string; port: number; apiKey: string }
+
+function errCode(e: unknown): string | undefined {
+  return (e as { code?: string })?.code
+}
+
+function isAddrInUse(e: unknown): boolean {
+  const code = errCode(e)
+  return code === 'EADDRINUSE' || code === 'EACCES' || code === 'EADDRNOTAVAIL'
 }
 
 export function apply(ctx: any, config: MadaoConfig = {}): void {
@@ -51,149 +63,207 @@ export function apply(ctx: any, config: MadaoConfig = {}): void {
     return
   }
 
-  const port = config.port ?? 8765
-  let server: RunningServer | undefined
-  let disposed = false
-  // Only forward remote settings once this plugin's own bridge is listening, so
-  // credentials are never sent to another process occupying the port.
-  registerRemoteBridge(ctx, port, () => !disposed && server?.server.listening === true)
-
+  // 兼容旧配置：插件条目的 ak/sk 仍是“环境变量账号”的来源之一。
   if (config.ak && config.sk) {
     process.env.MADAO_AK = config.ak
     process.env.MADAO_SK = config.sk
   }
+
+  const accounts = new AccountService({ gateway: config.gateway, legacyPort: config.port })
+  let server: RunningServer | undefined
+  let disposed = false
+  let actual: ActualBridge = { host: '127.0.0.1', port: config.port ?? 8765, apiKey: 'bridge-local' }
+  let scheduler: CheckinScheduler | undefined
+  let pendingProviderRetry: RetryHandle | undefined
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
+  let providerQueue: Promise<void> = Promise.resolve()
+
+  // 远程转发始终读取运行时实际 host/port/apiKey，不固定闭包端口。
+  registerRemoteBridge(
+    ctx,
+    actual.port,
+    () => !disposed && server?.server.listening === true,
+    () => ({ ...actual }),
+  )
 
   ctx.effect(
     () => async () => {
       disposed = true
       pendingProviderRetry?.cancel()
       pendingProviderRetry = undefined
-      try {
-        server?.ctx.autoCheckin?.dispose()
-      } catch {}
+      if (graceTimer) clearTimeout(graceTimer)
+      try { scheduler?.dispose() } catch {}
+      scheduler = undefined
       const running = server
       server = undefined
       await running?.close().catch(() => {})
+      await accounts.dispose().catch(() => {})
       diag('disposed')
     },
     'dsh-connect-madao: local OpenAI bridge',
   )
 
-  /**
-   * 模型清单发现，三层降级：网关 → 本地缓存 → 内置兜底。
-   *
-   * 缓存这一层是新加的：清单以前只活在内存里，网关一断就退回写死在源码里的
-   * 旧快照，而 ConfigEditor 里已写入的 provider 是按真清单生成的 —— 重启后
-   * 模型 id 对不上，选择器里就是一堆点了不响的模型。
-   */
-  const discover = async (): Promise<{ models: ModelInfo[]; source: 'gateway' | 'cache' | 'fallback' }> => {
-    if (config.autoSyncModels === false) return { models: FALLBACK_MODELS, source: 'fallback' }
-    try {
-      const loaded = await loadCredentials()
-      if (disposed) return { models: FALLBACK_MODELS, source: 'fallback' }
-      let creds = loaded.key
-      if (!creds.securityToken) {
-        const sts = new StsProvider({ ak: creds.ak, sk: creds.sk })
-        creds = await sts.credentials()
+  const providerSync = (attempt = 1): Promise<void> => {
+    const run = providerQueue.then(async () => {
+      if (disposed) return
+      const models = accounts.enabledModels()
+      try {
+        const result = await syncMadaoProviderRow(ctx, models, { ...actual }, () => !disposed)
+        if (disposed) return
+        if (result.conflict) {
+          diag(`provider config unchanged: ${result.message ?? '路由冲突'}`)
+        } else if (result.updated) {
+          diag(`provider config updated via ${result.mechanism} (${models.length} models${result.message ? `; fallback: ${result.message}` : ''})`)
+        }
+      } catch (err) {
+        const message = String((err as Error)?.message ?? err)
+        if (isRetryableProviderError(message) && attempt <= 5 && !disposed) {
+          const delay = Math.min(16_000, 2_000 * 2 ** (attempt - 1))
+          diag(`provider config write blocked (${message}); retry #${attempt} in ${Math.round(delay / 1000)}s`)
+          pendingProviderRetry = scheduleRetry(() => {
+            pendingProviderRetry = undefined
+            void providerSync(attempt + 1)
+          }, delay)
+          return
+        }
+        diag(`provider config sync failed: ${message}`)
       }
-      if (disposed) return { models: FALLBACK_MODELS, source: 'fallback' }
-      const client = new MadaoClient({ credentials: creds, gateway: config.gateway })
-      const found = await discoverModels(client)
-      if (found.source === 'gateway' && found.models.length > 0) {
-        // 顺手刷缓存；写不进去不影响本次启动。
-        await writeModelsCache(found.models)
-        return { models: found.models, source: 'gateway' }
-      }
-      diag(`model discovery fell back (${found.error ?? '网关返回空清单'})`)
-    } catch (err) {
-      diag(`model discovery skipped: ${String((err as Error)?.message ?? err)}`)
-    }
-    const cached = await readModelsCache()
-    if (cached.length > 0) {
-      diag(`model catalog from cache (${cached.length} models)`)
-      return { models: cached, source: 'cache' }
-    }
-    diag('model catalog unavailable: using built-in fallback list')
-    return { models: FALLBACK_MODELS, source: 'fallback' }
+    })
+    providerQueue = run.catch(() => undefined)
+    return run
   }
 
-  /**
-   * provider 写入，事务冲突时自动重投。
-   *
-   * 踩过的坑：安装/升级插件后，插件是在 HMR 事务里被 apply 的，此时调
-   * ConfigEditor 会抛 `HMR transactions cannot be nested` —— 而这行写入只在
-   * apply() 里跑一次、没有重试，于是「装完模型不出现、重启一次才出现」，
-   * 用户完全无从判断这是插件问题还是配置问题。
-   *
-   * 这里的做法：撞上事务就退避重投（最多 5 次），事务结束后那一次就能成。
-   * 重投句柄随插件卸载一起取消，避免已卸载的实例还在改 profile。
-   */
-  let pendingProviderRetry: RetryHandle | undefined
-  const providerSync = async (
-    models: ModelInfo[],
-    attempt = 1,
-  ): Promise<void> => {
+  const onAccountsChanged = async (): Promise<void> => {
     if (disposed) return
-    try {
-      const result = await syncMadaoProviderConfig(ctx, models, port, () => !disposed)
-      if (disposed) return
-      diag(result.conflict
-        ? 'provider config unchanged: an existing madao route is not managed by this plugin'
-        : result.updated
-          ? `provider config merged (${models.length} models; existing channels preserved)`
-          : `provider config unchanged (${models.length} models)`)
-    } catch (err) {
-      const message = String((err as Error)?.message ?? err)
-      if (isRetryableProviderError(message) && attempt <= 5 && !disposed) {
-        // 事务里写入被拒：等这一轮事务结束再试，2s → 4s → …（封顶 16s）。
-        const delay = Math.min(16_000, 2_000 * 2 ** (attempt - 1))
-        diag(`provider config write blocked (${message}); retry #${attempt} in ${Math.round(delay / 1000)}s`)
-        const handle = scheduleRetry(() => {
-          pendingProviderRetry = undefined
-          void providerSync(models, attempt + 1)
-        }, delay)
-        pendingProviderRetry = handle
-        return
+    if (config.autoSyncModels === false) accounts.useFallbackCatalogs()
+    else await accounts.refreshAllCatalogs()
+    await providerSync()
+  }
+
+  /** 在指定 host/port 起一个新 bridge，供启动与运行中重绑定共用。 */
+  async function startBridgeWithFallback(host: string, requestedPort: number, token: string, previousToken?: string): Promise<{
+    server: RunningServer
+    host: string
+    port: number
+    fallbackUsed: boolean
+    message?: string
+  }> {
+    const attempts: Array<{ host: string; port: number }> = [{ host, port: requestedPort }]
+    if (requestedPort > 0) {
+      for (let p = requestedPort + 1; p <= Math.min(65535, requestedPort + 10); p++) attempts.push({ host, port: p })
+    }
+    attempts.push({ host: '127.0.0.1', port: 0 })
+    let lastError: unknown
+    for (let i = 0; i < attempts.length; i++) {
+      const a = attempts[i]
+      try {
+        const started = await startServer({
+          host: a.host,
+          port: a.port,
+          gateway: config.gateway,
+          accounts,
+          bridgeTokens: previousToken && previousToken !== token ? [token, previousToken] : [token],
+          onAccountsChanged,
+          onBridgeChange: handleBridgeChange,
+        })
+        return {
+          server: started,
+          host: a.host,
+          port: started.port,
+          fallbackUsed: i > 0,
+          ...(i > 0 ? { message: `配置端口 ${requestedPort} 不可用，当前实际端口 ${started.port}；请修改端口` } : {}),
+        }
+      } catch (e) {
+        lastError = e
+        if (!isAddrInUse(e)) throw e
       }
-      diag(`provider config sync failed: ${message}`)
+    }
+    throw lastError instanceof Error ? lastError : new Error('无法启动本地桥接')
+  }
+
+  /** 设置页保存桥接配置：先起新监听，再切 provider/远程目标，最后关旧监听。 */
+  async function handleBridgeChange(next: { host: string; port: number; apiKey: string }): Promise<{
+    ok: boolean
+    actualHost?: string
+    actualPort?: number
+    message?: string
+  }> {
+    if (disposed) return { ok: false, message: '插件已卸载' }
+    if (!next.host || !next.host.trim()) return { ok: false, message: '监听 IP 不能为空' }
+    if (!Number.isInteger(next.port) || next.port < 1 || next.port > 65535) return { ok: false, message: '端口必须是 1–65535 的整数' }
+    if (!next.apiKey || /[\r\n\x00-\x1f]/.test(next.apiKey)) return { ok: false, message: 'API Key 不能为空或包含控制字符' }
+    const oldServer = server
+    const oldActual = { ...actual }
+    const sameEndpoint = oldServer !== undefined && next.host === oldActual.host && next.port === oldActual.port
+    let started: Awaited<ReturnType<typeof startBridgeWithFallback>>
+    if (sameEndpoint) {
+      started = { server: oldServer, host: oldActual.host, port: oldActual.port, fallbackUsed: false }
+    } else {
+      try {
+        started = await startBridgeWithFallback(next.host, next.port, next.apiKey, oldActual.apiKey)
+      } catch (e) {
+        return { ok: false, message: `新端口不可用：${String((e as Error)?.message ?? e)}` }
+      }
+    }
+    // 先尝试让 provider 指向新地址；失败则关掉新监听，旧状态不动。
+    actual = { host: next.host, port: started.port, apiKey: next.apiKey }
+    try {
+      await providerSync()
+    } catch (e) {
+      actual = oldActual
+      if (started.server !== oldServer) await started.server.close().catch(() => {})
+      return { ok: false, message: `provider 更新失败：${String((e as Error)?.message ?? e)}` }
+    }
+    server = started.server
+    started.server.ctx.bridgeTokens = next.apiKey !== oldActual.apiKey
+      ? [next.apiKey, oldActual.apiKey]
+      : [next.apiKey]
+    await accounts.updateBridge({ host: next.host, port: next.port, apiKey: next.apiKey })
+    if (oldServer && oldServer !== started.server) {
+      void oldServer.close().catch(() => {})
+    }
+    if (next.apiKey !== oldActual.apiKey) {
+      if (graceTimer) clearTimeout(graceTimer)
+      graceTimer = setTimeout(() => {
+        if (server && !disposed) server.ctx.bridgeTokens = [next.apiKey]
+      }, 60_000)
+      if (typeof graceTimer.unref === 'function') graceTimer.unref()
+    }
+    diag(`bridge rebound to ${next.host}:${started.port}${started.fallbackUsed ? ` (fallback from ${next.port})` : ''}`)
+    return {
+      ok: true,
+      actualHost: next.host,
+      actualPort: started.port,
+      ...(started.message ? { message: started.message } : {}),
     }
   }
 
   void (async () => {
     try {
-      const found = await discover()
-      const models = found.models
+      await accounts.init()
+      const cfg = accounts.getBridge()
+      actual = { ...cfg }
       if (disposed) return
-      await providerSync(models)
-      if (disposed) return
-      let hint = '未配置（请求会返回 503）'
-      try {
-        await loadCredentials()
-        hint = '已解析'
-      } catch (err) {
-        diag(`loadCredentials failed: ${String(err)}`)
-      }
-      if (disposed) return
-      const started = await startServer({ port, host: '127.0.0.1', gateway: config.gateway, models })
-      // startServer itself awaits credentials and listen(); unloading during
-      // those awaits must not leave a newly listening server behind.
+      const started = await startBridgeWithFallback(cfg.host, cfg.port, cfg.apiKey)
       if (disposed) {
-        await started.close()
+        await started.server.close()
         return
       }
-      server = started
-      diag(`bridge ready at ${server.url}/v1 (models=${models.length}, credentials: ${hint})`)
+      server = started.server
+      actual = { host: cfg.host, port: started.port, apiKey: cfg.apiKey }
+      server.ctx.bridgeTokens = [cfg.apiKey]
+      // 远程 handler 的 isReady 读取 server；重新注册没必要。
+      diag(`bridge ready at ${server.url}/v1 (accounts=${accounts.listAccounts().length})${started.fallbackUsed ? `; ${started.message}` : ''}`)
 
-      // 自动签到：默认关闭，由 /settings 的开关控制。挂在这里而不是 startServer
-      // 里，是因为它要复用桥接的 ctx（同一份客户端与 STS 续期）。
-      const scheduler = createAutoCheckinScheduler({
-        state: emptyAutoCheckinState(),
-        getClient: () => borrowClient(server!.ctx),
-      })
-      server.ctx.autoCheckin = scheduler
+      if (config.autoSyncModels === false) accounts.useFallbackCatalogs()
+      else await accounts.refreshAllCatalogs()
+      if (disposed) return
+      await providerSync()
+
+      scheduler = new CheckinScheduler(accounts)
       scheduler.start()
-      // 开机补跑一次：命中「今天还没签」就当场领掉，不必等到下个 tick。
       void scheduler.tick().catch(() => {})
+      diag('multi-account check-in scheduler started')
     } catch (err) {
       diag(`bridge failed to start: ${String((err as Error)?.stack ?? err)}`)
     }
