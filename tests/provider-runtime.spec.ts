@@ -186,6 +186,34 @@ test('纯选择形状的配置条目（agent-default-model）不算路由声明'
   assert.equal(f.stats.configWrites, 0)
 })
 
+test('内置端点配置（web-search-deepseek 形状）不算路由声明', () => {
+  // 内置插件的配置自带 baseURL/apiKeyEnv 等与 pi-ai profile 同名的通用字段，
+  // 但它们不指向本路由；把它们当成声明会把码道路由永久挡掉（实测踩过）。
+  const editorRows = [
+    {
+      entry: {
+        options: {
+          id: 'web-search-deepseek',
+          config: {
+            apiKeyEnv: 'DEEPSEEK_API_KEY',
+            baseURL: 'https://api.deepseek.com/anthropic',
+            model: 'deepseek-v4-flash',
+            apiVersion: '2023-06-01',
+            maxTokens: 4096,
+          },
+        },
+      },
+      inherited: {},
+    },
+    { entry: { options: { id: 'llm-pi-ai', config: {} } }, inherited: {} },
+  ]
+  const f = fixture({ editorRows })
+  const provider = new MadaoRuntimeProvider(f.ctx)
+  const result = provider.sync(models(), bridge)
+  assert.deepEqual(result, { updated: true, conflict: false, mechanism: 'runtime' })
+  assert.equal(f.stats.register, 1)
+})
+
 test('配置冲突解除后同步自愈', () => {
   // 冲突期间注册失败；声明移除后，下一次同步（重试或外部触发）即可注册。
   const blocked = fixture({

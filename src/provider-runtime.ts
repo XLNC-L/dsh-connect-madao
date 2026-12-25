@@ -107,8 +107,11 @@ export function inspectConfiguredProviderRoute(
       }
       continue
     }
-    // 其余条目：只有真正携带 pi-ai profile 字段的配置才算路由声明；
-    // 纯选择形状（{provider, model, reasoningEffort}）一律忽略。
+    // 其余条目：只有当配置同时「指向本路由」且「携带 pi-ai profile 字段」才算声明。
+    // 纯选择形状（agent-default-model：{provider, model, reasoningEffort}）没有
+    // profile 字段；纯端点配置（web-search-deepseek 的 baseURL/apiKeyEnv）没有
+    // provider 字段 —— 两者都不该算声明，否则内置插件会把码道路由永久挡掉。
+    if (config.provider !== route) continue
     if (!Object.keys(config).some((key) => PROFILE_KEYS.includes(key))) continue
     return {
       conflict: true,
