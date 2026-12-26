@@ -74,7 +74,7 @@ export class MadaoClient {
     // 之后所有请求都报"并发会话数已达上限"。
     // 这里给一个稳定值：同一份凭证固定复用一个会话。
     this.defaultSessionId =
-      opts.sessionId ?? `madao-${createHash('sha256').update(opts.credentials.accessKeyId ?? 'default').digest('hex').slice(0, 16)}`
+      opts.sessionId ?? `madao-${createHash('sha256').update(opts.credentials.ak ?? 'default').digest('hex').slice(0, 16)}`
   }
 
   // ── 密钥协商 ────────────────────────────────────────────────
@@ -216,7 +216,7 @@ export class MadaoClient {
    *
    * 失败不抛错 —— 这只是优化项，不影响对话本身。
    */
-  async heartbeat(status: 'busy' | 'idle'): Promise<boolean> {
+  async heartbeat(status: 'busy' | 'idle', sessionId?: string): Promise<boolean> {
     try {
       const path = `/snap-manager/v1/chat-session/heartbeat?status=${status}`
       const url = new URL(this.gateway + path)
@@ -234,7 +234,7 @@ export class MadaoClient {
           'User-Agent': `codearts/${this.identity.ideVersion}`,
           'Agent-Type': 'PromptCenter',
           'x-language': this.language,
-          'user-session-id': this.defaultSessionId,
+          'user-session-id': sessionId ?? this.defaultSessionId,
         },
       })
       return res.ok
@@ -395,5 +395,4 @@ function randomHex(bytes: number): string {
   globalThis.crypto.getRandomValues(b)
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
 }
-
 

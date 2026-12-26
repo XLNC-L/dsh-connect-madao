@@ -1,4 +1,3 @@
-import { BRIDGE_AUTH_HEADER } from './bridge-auth.ts'
 
 const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_RESPONSE_BYTES = 1024 * 1024
@@ -11,6 +10,18 @@ const ALLOWED = new Set([
   'GET /diag/test',
   'GET /v1/models',
   'GET /settings',
+  'GET /accounts',
+  'GET /accounts/status',
+  'GET /accounts/overview',
+  'GET /accounts/models',
+  'GET /logs',
+  'POST /accounts',
+  'POST /accounts/update',
+  'POST /accounts/delete',
+  'POST /accounts/test',
+  'POST /accounts/checkin',
+  'POST /models/toggle',
+  'POST /models/refresh',
   'POST /diag/checkin',
   'POST /diag/checkin/all',
   'POST /diag/credentials',
@@ -71,12 +82,15 @@ type RemoteBridgeOptions = {
   port?: number
   fetchImpl?: typeof globalThis.fetch
   isReady?: () => boolean
+  /** 运行时读取当前桥接 host/port/apiKey；与 port 同用时以 getTarget 为准。 */
+  getTarget?: () => { host: string; port: number; apiKey: string }
 }
 
 /** Forward only known settings operations to the same host's loopback bridge. */
-export function createRemoteBridgeHandler({ port = 8765, fetchImpl = globalThis.fetch, isReady = () => true }: RemoteBridgeOptions = {}) {
+export function createRemoteBridgeHandler({ port = 8765, fetchImpl = globalThis.fetch, isReady = () => true, getTarget }: RemoteBridgeOptions = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError('invalid local bridge port')
-  const base = `http://127.0.0.1:${port}`
+  const fallback = { host: '127.0.0.1', port, apiKey: 'bridge-local' }
+  const target = () => getTarget?.() ?? fallback
 
   return async (request: Request): Promise<Response> => {
     if (request.method !== 'POST') return jsonError('method not allowed', 405)
@@ -94,7 +108,17 @@ export function createRemoteBridgeHandler({ port = 8765, fetchImpl = globalThis.
     if (!isRecord(payload)) return jsonError('request body must be a JSON object', 400)
 
     const { method, path, body } = payload
-    if ((method !== 'GET' && method !== 'POST') || typeof path !== 'string' || !ALLOWED.has(`${method} ${path}`)) {
+    let allowedPath: string | undefined
+    if (typeof path === 'string' && path.startsWith('/') && !path.includes('\\') && !path.includes('#')
+      && !path.split(/[?#]/, 1)[0].split('/').includes('..')) {
+      try {
+        const parsed = new URL(path, 'http://bridge.invalid')
+        if (parsed.origin === 'http://bridge.invalid') allowedPath = parsed.pathname
+      } catch {
+        // invalid path below
+      }
+    }
+    if ((method !== 'GET' && method !== 'POST') || allowedPath === undefined || !ALLOWED.has(`${method} ${allowedPath}`)) {
       return jsonError('bridge operation is not allowed', 404)
     }
     if ((method === 'GET' && body !== undefined) || (body !== undefined && !isRecord(body))) {
@@ -106,13 +130,18 @@ export function createRemoteBridgeHandler({ port = 8765, fetchImpl = globalThis.
     let upstream: Response | undefined
     try {
       request.signal.throwIfAborted()
-      upstream = await fetchImpl(`${base}${path}`, {
+      const t = target()
+      let host = t.host || '127.0.0.1'
+      if (host === '0.0.0.0') host = '127.0.0.1'
+      else if (host === '::' || host === '[::]') host = '::1'
+      if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
+      upstream = await fetchImpl(`http://${host}:${t.port}${path}`, {
         method,
         headers: {
           accept: 'application/json',
           // 桥接现在要求桥接令牌（本机其它进程不能白读额度/改凭证）。
           // 转发器是唯一被授权的同源通道，所以由它统一带上 —— 前端不需要知道令牌。
-          authorization: BRIDGE_AUTH_HEADER,
+          authorization: `Bearer ${t.apiKey}`,
           ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
         },
         ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
@@ -145,12 +174,12 @@ export function createRemoteBridgeHandler({ port = 8765, fetchImpl = globalThis.
 }
 
 /** DSH provides admission, owner authorization, and Context-scoped disposal. */
-export function registerRemoteBridge(ctx: RemoteBridgeContext, port = 8765, isReady?: () => boolean): () => Promise<void> {
+export function registerRemoteBridge(ctx: RemoteBridgeContext, port = 8765, isReady?: () => boolean, getTarget?: () => { host: string; port: number; apiKey: string }): () => Promise<void> {
   return ctx.connection.fetch.register({
     path: ROUTE,
     methods: ['POST'],
     // Enforce this route's small byte cap before the carrier buffers the request.
     requestBody: 'streaming',
-    fetch: createRemoteBridgeHandler({ port, isReady }),
+    fetch: createRemoteBridgeHandler({ port, isReady, getTarget }),
   })
 }
