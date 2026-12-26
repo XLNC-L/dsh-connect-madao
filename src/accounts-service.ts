@@ -10,6 +10,8 @@ import { dirname, join } from 'node:path'
 import { MadaoClient } from './client.ts'
 import { readCodeArtsCredential } from './codearts-auth.ts'
 import { claimAllCheckins, claimCheckin, queryCheckin, type CheckinState } from './checkin.ts'
+import { evaluateExpiry, type ExpiryNotice } from './credit-expiry.ts'
+import { queryCreditWithBackoff, type CreditInfo, type CreditQueryState } from './credit-query.ts'
 import { FALLBACK_MODELS, discoverModels, type ModelInfo } from './models.ts'
 import { readModelsCache, writeModelsCache } from './models-cache.ts'
 import { StsProvider } from './sts-provider.ts'
@@ -42,7 +44,7 @@ import {
   writeStateSyncInQueue,
 } from './accounts-store.ts'
 
-interface Runtime {
+interface Runtime extends CreditQueryState {
   accountId: string
   sts: StsProvider | null
   client: MadaoClient | null
@@ -53,6 +55,42 @@ interface Runtime {
   stsFailures: number
   stsRetryAt: number
   status: AccountStatus
+  /** 最近一次成功读取到的积分。 */
+  credit?: CreditInfo
+  creditExpiry?: ExpiryNotice
+  creditError?: string
+  /** 角色按账号缓存，避免胶囊每次刷新都重拉。 */
+  roles?: string[]
+  rolesAt?: number
+  rolesError?: string
+  /** 当前签到状态。只在面板加载、领取后刷新，不参与状态轮询。 */
+  checkin?: CheckinState
+  checkinAt?: number
+  checkinError?: string
+}
+
+export interface AccountOverviewParts {
+  credit?: boolean
+  roles?: boolean
+  checkin?: boolean
+}
+
+export interface AccountOverview {
+  id: string
+  remark: string
+  enabled: boolean
+  source: AccountSource
+  status: AccountStatus
+  stsExpiresAt: number | null
+  temporary: boolean
+  expiresAtMs: number | null
+  credit?: CreditInfo
+  creditExpiry?: ExpiryNotice
+  creditError?: string
+  roles?: string[]
+  rolesError?: string
+  checkin?: CheckinState
+  checkinError?: string
 }
 
 export interface AccountServiceOptions {
@@ -271,28 +309,104 @@ export class AccountService {
     await this.save()
   }
 
-  async testAccount(id: string): Promise<{ ok: boolean; message?: string; stsExpiresAt?: number | null; models?: number }> {
+  async testAccount(id: string): Promise<{
+    ok: boolean
+    message?: string
+    stsExpiresAt?: number | null
+    models?: number
+    steps?: Array<{ name: string; ok: boolean; detail?: string; ms?: number }>
+  }> {
     const meta = this.state.accounts[id]
     if (!meta) throw new Error(`账号不存在：${id}`)
-    try {
-      const client = await this.ensureClient(meta)
-      const key = await client.ensureSessionKey()
-      const found = await discoverModels(client)
-      let models = found.models
-      if (found.source === 'gateway' && found.models.length > 0) {
-        await writeModelsCache(models, this.cachePath(id))
-        this.catalogs.set(id, models)
-      } else {
-        models = await this.loadCacheOrFallback(id, meta)
+    const steps: Array<{ name: string; ok: boolean; detail?: string; ms?: number }> = []
+    const step = async (name: string, fn: () => Promise<string | void>) => {
+      const t0 = Date.now()
+      try {
+        const detail = await fn()
+        steps.push({ name, ok: true, ...(detail ? { detail } : {}), ms: Date.now() - t0 })
+        return true
+      } catch (e) {
+        steps.push({ name, ok: false, detail: String((e as Error)?.message ?? e).slice(0, 200), ms: Date.now() - t0 })
+        return false
       }
-      this.setStatus(meta, { state: 'ok', at: Date.now(), message: `已连接（${models.length} 个模型，key ${key.keyId}）`, stsExpiresAt: this.stsExpiry(meta.id) })
-      return { ok: true, message: '连接正常', stsExpiresAt: this.stsExpiry(id), models: models.length }
+    }
+    let client: MadaoClient | null = null
+    let modelsCount = 0
+    try {
+      const credentialOk = await step('凭证就绪', async () => {
+        client = await this.ensureClient(meta)
+        const loaded = this.runtime(id).loaded
+        if (loaded?.key.securityToken) {
+          const left = typeof loaded.key.expiresAt === 'number'
+            ? Math.round((loaded.key.expiresAt - Date.now()) / 60_000)
+            : null
+          const from = loaded.source === 'codearts' ? '码道登录态' : loaded.source
+          return `${from} · 临时凭证${left !== null ? `，剩 ${left} 分钟` : ''}`
+        }
+        const expires = this.stsExpiry(id)
+        return `永久 AK/SK · 已换 STS${expires ? `，有效至 ${new Date(expires).toLocaleTimeString()}` : ''}`
+      })
+      if (!credentialOk || !client) return this.testFailed(meta, steps)
+
+      const keyOk = await step('密钥协商', async () => {
+        client!.resetSessionKey()
+        await client!.ensureSessionKey()
+        return '会话密钥已协商'
+      })
+      if (!keyOk) return this.testFailed(meta, steps)
+
+      const modelsOk = await step('模型清单', async () => {
+        const found = await discoverModels(client!)
+        if (found.source !== 'gateway' || found.models.length === 0) {
+          throw new Error(found.error ?? '网关未返回清单')
+        }
+        modelsCount = found.models.length
+        await writeModelsCache(found.models, this.cachePath(id))
+        this.catalogs.set(id, found.models)
+        return `${found.models.length} 个模型`
+      })
+      if (!modelsOk) return this.testFailed(meta, steps)
+
+      const creditOk = await step('积分额度', async () => {
+        await this.readCreditFor(meta, true)
+        const credit = this.runtime(id).credit
+        if (!credit || typeof credit.remain !== 'number') {
+          throw new Error(this.runtime(id).creditError ?? '额度接口无返回')
+        }
+        return `剩余 ${credit.remain} / 共 ${credit.total}`
+      })
+      if (!creditOk) return this.testFailed(meta, steps)
+
+      this.setStatus(meta, {
+        state: 'ok',
+        at: Date.now(),
+        message: `已连接（${modelsCount} 个模型）`,
+        stsExpiresAt: this.stsExpiry(meta.id),
+      })
+      return {
+        ok: true,
+        message: '连接正常',
+        stsExpiresAt: this.stsExpiry(id),
+        models: modelsCount,
+        steps,
+      }
     } catch (e) {
       const message = String((e as Error)?.message ?? e)
       this.setStatus(meta, { state: 'error', at: Date.now(), message })
       await this.save()
-      return { ok: false, message }
+      return { ok: false, message, steps }
     }
+  }
+
+  private async testFailed(
+    meta: AccountMeta,
+    steps: Array<{ name: string; ok: boolean; detail?: string; ms?: number }>,
+  ) {
+    const bad = steps.find((s) => !s.ok)
+    const message = bad?.detail ?? '测试失败'
+    this.setStatus(meta, { state: 'error', at: Date.now(), message })
+    await this.save()
+    return { ok: false, message, steps }
   }
 
   private cachePath(id: string): string {
@@ -313,6 +427,8 @@ export class AccountService {
         stsFailures: 0,
         stsRetryAt: 0,
         status: { state: 'unknown', at: Date.now() },
+        creditFailures: 0,
+        creditRetryAt: 0,
       }
       this.runtimes.set(accountId, rt)
     }
@@ -587,19 +703,30 @@ export class AccountService {
   async checkin(id: string): Promise<CheckinState | null> {
     const client = await this.borrowClient(id)
     if (!client) return null
-    return claimCheckin(client)
+    const r = await claimCheckin(client)
+    this.runtime(id).checkin = r
+    this.runtime(id).checkinAt = Date.now()
+    this.runtime(id).checkinError = undefined
+    return r
   }
 
   async queryCheckin(id: string): Promise<CheckinState> {
     const client = await this.borrowClient(id)
     if (!client) throw new Error('凭证未加载')
-    return queryCheckin(client)
+    const r = await queryCheckin(client)
+    this.runtime(id).checkin = r
+    this.runtime(id).checkinAt = Date.now()
+    this.runtime(id).checkinError = undefined
+    return r
   }
 
   async claimAllCheckins(id: string) {
     const client = await this.borrowClient(id)
     if (!client) throw new Error('凭证未加载')
-    return claimAllCheckins(client)
+    const r = await claimAllCheckins(client)
+    this.runtime(id).checkinAt = Date.now()
+    this.runtime(id).checkinError = undefined
+    return r
   }
 
   /** 供旧诊断函数复用的单账号运行时快照（不触发网络）。 */
@@ -625,21 +752,126 @@ export class AccountService {
     }
   }
 
+  private async readCreditFor(meta: AccountMeta, force: boolean): Promise<void> {
+    const rt = this.runtime(meta.id)
+    if (!meta.enabled) return
+    try {
+      const client = await this.ensureClient(meta)
+      const result = (await queryCreditWithBackoff(client, rt, force)) as
+        | (CreditInfo & { creditError?: string })
+        | { creditError?: string }
+      if (typeof (result as CreditInfo)?.remain === 'number') {
+        rt.credit = result as CreditInfo
+        rt.creditError = typeof result.creditError === 'string' ? result.creditError : undefined
+        const notice = evaluateExpiry(result as CreditInfo)
+        rt.creditExpiry = notice.level === 'none' ? undefined : notice
+      } else {
+        rt.creditError = result?.creditError ?? '额度接口未返回'
+      }
+    } catch (e) {
+      // 凭证/STS 失败不能把上一次成功的积分清掉，也不能影响其它账号。
+      rt.creditError = String((e as Error)?.message ?? e)
+    }
+  }
+
+  private async readRolesFor(meta: AccountMeta, force: boolean): Promise<void> {
+    const rt = this.runtime(meta.id)
+    if (!meta.enabled) return
+    if (!force && rt.rolesAt && Date.now() - rt.rolesAt < 10 * 60_000) return
+    try {
+      const client = await this.ensureClient(meta)
+      const r = (await client.getJson('/snap-manager/v1/member/roles')) as { enterprise_roles?: unknown }
+      rt.roles = Array.isArray(r?.enterprise_roles) ? r.enterprise_roles.filter((x): x is string => typeof x === 'string') : []
+      rt.rolesAt = Date.now()
+      rt.rolesError = undefined
+    } catch (e) {
+      // 角色只用于展示；失败时保留该账号上次成功结果。
+      rt.rolesError = String((e as Error)?.message ?? e)
+    }
+  }
+
+  private async readCheckinFor(meta: AccountMeta): Promise<void> {
+    const rt = this.runtime(meta.id)
+    if (!meta.enabled) return
+    try {
+      const client = await this.ensureClient(meta)
+      rt.checkin = await queryCheckin(client)
+      rt.checkinAt = Date.now()
+      rt.checkinError = undefined
+    } catch (e) {
+      rt.checkin = undefined
+      rt.checkinError = String((e as Error)?.message ?? e)
+    }
+  }
+
+  /**
+   * 多账号展示快照。
+   *
+   * 与 0.11.2 的单账号接口不同，这里一次返回所有账号，每个账号各自查询、
+   * 各自失败、各自缓存。状态轮询不会调用本方法；面板加载/展开/显式刷新才用。
+   */
+  async overview(options: {
+    parts?: AccountOverviewParts
+    refresh?: boolean
+  } = {}): Promise<AccountOverview[]> {
+    const parts = { credit: true, roles: true, checkin: false, ...options.parts }
+    const force = options.refresh === true
+    return Promise.all(Object.values(this.state.accounts).map(async (meta) => {
+      const rt = this.runtime(meta.id)
+      const base = this.viewOf(meta)
+      const jobs: Promise<void>[] = []
+      if (parts.credit) jobs.push(this.readCreditFor(meta, force))
+      if (parts.roles) jobs.push(this.readRolesFor(meta, force))
+      if (parts.checkin) jobs.push(this.readCheckinFor(meta))
+      await Promise.all(jobs)
+
+      const temporary = meta.source === 'codearts'
+      const loadedExpiry = temporary
+        ? (rt.loaded?.expiresAtMs ?? (typeof rt.loaded?.key.expiresAt === 'number' ? rt.loaded.key.expiresAt : null))
+        : null
+      return {
+        id: base.id,
+        remark: base.remark,
+        enabled: base.enabled,
+        source: base.source,
+        status: base.status,
+        stsExpiresAt: base.stsExpiresAt,
+        temporary,
+        expiresAtMs: loadedExpiry ?? (temporary ? (base.stsExpiresAt ?? null) : null),
+        ...(rt.credit ? { credit: rt.credit } : {}),
+        ...(rt.creditExpiry ? { creditExpiry: rt.creditExpiry } : {}),
+        ...(rt.creditError ? { creditError: rt.creditError } : {}),
+        ...(rt.roles ? { roles: rt.roles } : {}),
+        ...(rt.rolesError ? { rolesError: rt.rolesError } : {}),
+        ...(rt.checkin ? { checkin: rt.checkin } : {}),
+        ...(rt.checkinError ? { checkinError: rt.checkinError } : {}),
+      }
+    }))
+  }
+
   async dispose(): Promise<void> {
     this.runtimes.clear()
     this.catalogs.clear()
   }
 
   async statusList() {
-    return this.listAccounts().map((a) => ({
-      id: a.id,
-      remark: a.remark,
-      enabled: a.enabled,
-      source: a.source,
-      status: a.status,
-      stsExpiresAt: a.stsExpiresAt,
-      lastCheckin: a.checkin,
-    }))
+    return this.listAccounts().map((a) => {
+      const rt = this.runtimes.get(a.id)
+      return {
+        id: a.id,
+        remark: a.remark,
+        enabled: a.enabled,
+        source: a.source,
+        status: a.status,
+        stsExpiresAt: a.stsExpiresAt,
+        lastCheckin: a.checkin,
+        // 只返回缓存，绝不在 30 秒状态轮询里访问上游。
+        ...(rt?.credit ? { credit: rt.credit } : {}),
+        ...(rt?.creditExpiry ? { creditExpiry: rt.creditExpiry } : {}),
+        ...(rt?.roles ? { roles: rt.roles } : {}),
+        ...(rt?.checkin ? { checkin: rt.checkin } : {}),
+      }
+    })
   }
 }
 

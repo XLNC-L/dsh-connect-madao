@@ -9,6 +9,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { bridgeJson, bridgePost } from './bridge.ts'
+import {
+  SOURCE_LABELS,
+  expiryColor,
+  plainCredit,
+  temporarySourceText,
+  type CreditExpiry,
+  type CreditInfo,
+} from './credit-format.ts'
 import { getSettings, loadSettings, saveSettings, subscribeSettings, type SettingsPayload } from './settings.ts'
 
 interface AccountRow {
@@ -18,12 +26,20 @@ interface AccountRow {
   source: 'aksk' | 'env' | 'codearts'
   status: { state: string; at?: number; message?: string; stsExpiresAt?: number | null }
   stsExpiresAt?: number | null
+  temporary?: boolean
+  expiresAtMs?: number | null
+  credit?: CreditInfo
+  creditExpiry?: CreditExpiry
+  creditError?: string
+  currentCheckin?: CheckinState
+  checkinError?: string
   checkin: {
     enabled: boolean
     baseTime: string
     jitterMinutes: number
     nextRunAt?: number | null
     lastRunAt?: number | null
+    lastResultAt?: number | null
     lastResult?: string | null
     lastMessage?: string | null
     lastAmount?: number | null
@@ -32,7 +48,49 @@ interface AccountRow {
 }
 
 interface BridgeConfig { host: string; port: number; apiKey: string }
-interface ModelRow { id: string; name: string; disabled: boolean; fullId: string; displayName: string; context?: number; maxOutput?: number; ratio?: string; supportsImages?: boolean }
+interface ModelRow { id: string; name: string; disabled: boolean; fullId: string; displayName: string; context?: number; maxOutput?: number; ratio?: string; supportsImages?: boolean; strengths?: string[]; description?: string }
+
+interface CheckinState {
+  ok: boolean
+  available: boolean
+  status?: string | null
+  claimable?: boolean
+  pendingAmount?: number
+  amount?: number
+  reason?: string
+}
+
+interface TestStep {
+  name: string
+  ok: boolean
+  detail?: string
+  ms?: number
+}
+
+interface TestResult {
+  ok: boolean
+  message?: string
+  steps: TestStep[]
+}
+
+type DiagState = 'idle' | 'run' | 'ok' | 'fail'
+interface DiagResult {
+  credentials: DiagState
+  sts: DiagState
+  handshake: DiagState
+  models: DiagState
+  chat: DiagState
+}
+
+const IDLE_DIAG: DiagResult = { credentials: 'idle', sts: 'idle', handshake: 'idle', models: 'idle', chat: 'idle' }
+const RUNNING_DIAG: DiagResult = { credentials: 'run', sts: 'run', handshake: 'run', models: 'run', chat: 'run' }
+
+function diagColor(s: DiagState): string {
+  if (s === 'ok') return '#2ea043'
+  if (s === 'fail') return '#d1242f'
+  if (s === 'run') return '#b08800'
+  return 'var(--dsw-alias-label-tertiary, #81858c)'
+}
 
 interface EditState {
   id?: string
@@ -73,6 +131,33 @@ function fmtTime(ms: number | null | undefined): string {
   if (!ms) return '—'
   const d = new Date(ms)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function stsText(a: AccountRow): string {
+  const expires = a.stsExpiresAt ?? a.status?.stsExpiresAt ?? null
+  if (!expires) return 'provided'
+  const left = Math.max(0, Math.round((expires - Date.now()) / 1000))
+  return `${new Date(expires).toLocaleString()} · 剩 ${left}s`
+}
+
+function checkinStatusText(c: CheckinState | undefined, error?: string): string {
+  if (!c) return error ? '签到状态暂时查询不到' : '—'
+  if (c.available === false) return c.reason ?? '签到状态暂时查询不到'
+  if (c.status === 'CLAIMED' || c.status === 'CONFIRMED' || c.status === 'CONSUMED') {
+    return `今日已签到，+${c.amount ?? 100} 积分已到账`
+  }
+  if (c.claimable) return `可领取 ${c.pendingAmount ?? 100} 积分`
+  return '暂无可领取的签到奖励'
+}
+
+function testSummary(r: TestResult): string {
+  if (r.ok) return `连接正常 · ${r.steps.length} 步全通`
+  const bad = r.steps.find((s) => !s.ok)
+  return `连接失败 · ${bad ? `${bad.name}${bad.detail ? `：${bad.detail}` : ''}` : (r.message ?? '未知步骤')}`
+}
+
+function creditText(credit: CreditInfo): string {
+  return `${plainCredit(credit.remain)} / ${plainCredit(credit.total)}（已用 ${plainCredit(credit.used)}）`
 }
 
 function statusText(a: AccountRow): { text: string; ok: boolean; warn: boolean } {
@@ -120,15 +205,39 @@ export function CodeArtsPanel({ t }: PanelProps) {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [diagResult, setDiagResult] = useState<any>(null)
+  const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
+  const [diagByAccount, setDiagByAccount] = useState<Record<string, DiagResult>>({})
 
-  const loadAccounts = useCallback(async () => {
+  const loadAccounts = useCallback(async (refreshDetails = false) => {
     try {
       const [r, s] = await Promise.all([
         bridgeJson<{ accounts: AccountRow[] }>('/accounts', 20_000),
         bridgeJson<{ bridge?: BridgeConfig; settings?: { composerChip?: boolean } }>('/settings', 15_000),
       ])
-      const list = r.accounts ?? []
+      let details = new Map<string, any>()
+      try {
+        const overview = await bridgeJson<{ accounts: any[] }>(
+          `/accounts/overview?credit=1&roles=0&checkin=1${refreshDetails ? '&refresh=1' : ''}`,
+          45_000,
+        )
+        details = new Map((overview.accounts ?? []).map((a) => [a.id, a]))
+      } catch (e) {
+        setError(`读取积分与签到详情失败：${String((e as Error)?.message ?? e)}`)
+      }
+      const list = (r.accounts ?? []).map((a) => {
+        const d = details.get(a.id)
+        if (!d) return a
+        return {
+          ...a,
+          temporary: d.temporary,
+          expiresAtMs: d.expiresAtMs,
+          credit: d.credit,
+          creditExpiry: d.creditExpiry,
+          creditError: d.creditError,
+          currentCheckin: d.checkin,
+          checkinError: d.checkinError,
+        }
+      })
       setAccounts(list)
       if (s.bridge) { setBridge(s.bridge); setBridgeDraft(s.bridge) }
       if (typeof s.settings?.composerChip === 'boolean') setUiSettings((u) => ({ ...u, composerChip: s.settings!.composerChip! }))
@@ -215,13 +324,34 @@ export function CodeArtsPanel({ t }: PanelProps) {
 
   const testAccount = (a: AccountRow) => run(async () => {
     const r = await bridgePost<any>('/accounts/test', { id: a.id }, 90_000)
-    setNotice(r.ok ? `${a.remark}：连接正常` : `${a.remark}：${r.message ?? '连接失败'}`)
+    const result: TestResult = {
+      ok: r.ok === true,
+      message: r.message,
+      steps: Array.isArray(r.steps) ? r.steps : [],
+    }
+    setTestResults((prev) => ({ ...prev, [a.id]: result }))
+    setNotice(`${a.remark}：${testSummary(result)}`)
     await loadAccounts()
   })
 
   const checkinAccount = (a: AccountRow) => run(async () => {
     const r = await bridgePost<any>('/accounts/checkin', { id: a.id }, 60_000)
     setNotice(r.claimed ? `${a.remark}：已签到` : `${a.remark}：${r.reason ?? '今日无需签到'}`)
+    await loadAccounts()
+  })
+
+  const checkinAll = (a: AccountRow) => run(async () => {
+    const r = await bridgePost<any>('/diag/checkin/all', { id: a.id }, 120_000)
+    const got = r.claimed?.length ?? 0
+    setNotice(got > 0 ? `${a.remark}：已领取 ${got} 项活动` : `${a.remark}：没有可领的活动`)
+    await loadAccounts()
+  })
+
+  const toggleAutoCheckin = (a: AccountRow) => run(async () => {
+    await bridgePost('/accounts/update', {
+      id: a.id,
+      checkin: { ...a.checkin, enabled: !a.checkin.enabled },
+    }, 20_000)
     await loadAccounts()
   })
 
@@ -251,10 +381,35 @@ export function CodeArtsPanel({ t }: PanelProps) {
   })
 
   const runDiag = () => run(async () => {
-    if (!selected) { setDiagResult({ ok: false, message: '尚未配置账号' }); return }
-    const r = await bridgeJson<any>(`/diag/test?account=${encodeURIComponent(selected)}`, 90_000)
-    setDiagResult(r)
-    setNotice(r.ok ? '测试通过' : `测试失败：${r.message ?? ''}`)
+    if (!selected) return
+    const id = selected
+    setDiagByAccount((prev) => ({ ...prev, [id]: RUNNING_DIAG }))
+    try {
+      const r = await bridgeJson<any>(`/diag/test?account=${encodeURIComponent(id)}`, 90_000)
+      const steps: TestStep[] = Array.isArray(r.steps) ? r.steps : []
+      const byName = (kw: string) => steps.find((s) => s.name.includes(kw))
+      const map = (kw: string): DiagState => {
+        const s = byName(kw)
+        return s ? (s.ok ? 'ok' : 'fail') : 'fail'
+      }
+      setDiagByAccount((prev) => ({
+        ...prev,
+        [id]: {
+          credentials: map('凭证'),
+          sts: map('凭证'),
+          handshake: map('协商'),
+          models: map('模型'),
+          chat: r.ok ? 'ok' : 'fail',
+        },
+      }))
+      setNotice(r.ok ? '测试通过' : `测试失败：${r.message ?? ''}`)
+    } catch (e) {
+      setDiagByAccount((prev) => ({
+        ...prev,
+        [id]: { credentials: 'fail', sts: 'fail', handshake: 'fail', models: 'fail', chat: 'fail' },
+      }))
+      setNotice(`测试失败：${String((e as Error)?.message ?? e)}`)
+    }
   })
 
   const tabBtn = (id: Tab, label: string) => (
@@ -262,6 +417,7 @@ export function CodeArtsPanel({ t }: PanelProps) {
   )
 
   const currentAccount = useMemo(() => accounts.find((a) => a.id === selected), [accounts, selected])
+  const diag = diagByAccount[selected] ?? IDLE_DIAG
 
   return (
     <div style={S.root}>
@@ -288,30 +444,82 @@ export function CodeArtsPanel({ t }: PanelProps) {
           <p style={S.hint}>多账号仅通过 AK/SK 登录；环境变量与码道登录态各最多保留一个只读特殊账号。备注名默认从 madao1 递增。</p>
           <div style={S.row}>
             <button style={S.btn(true)} onClick={startCreate} disabled={busy}>新增账号</button>
-            <button style={S.btn(false)} onClick={() => void loadAccounts()} disabled={busy}>刷新</button>
+            <button style={S.btn(false)} onClick={() => void loadAccounts(true)} disabled={busy}>刷新</button>
           </div>
           <table style={{ ...S.table, marginTop: 10 }}>
             <thead>
               <tr>
-                <th style={S.th}>备注名</th><th style={S.th}>登录状态</th><th style={S.th}>STS 到期</th>
-                <th style={S.th}>签到计划</th><th style={S.th}>最近签到</th><th style={S.th}>操作</th>
+                <th style={S.th}>备注名</th><th style={S.th}>登录状态</th><th style={S.th}>凭证来源</th>
+                <th style={S.th}>STS</th><th style={S.th}>积分额度</th><th style={S.th}>签到</th><th style={S.th}>操作</th>
               </tr>
             </thead>
             <tbody>
               {accounts.map((a) => {
                 const st = statusText(a)
-                const expires = a.stsExpiresAt ?? a.status?.stsExpiresAt
+                const tr = testResults[a.id]
+                const sourceKey = a.source === 'aksk' ? 'file' : a.source
                 return (
                   <tr key={a.id}>
-                    <td style={S.td}><b>{a.remark}</b><div style={{ fontSize: 10, opacity: .6 }}>{a.source}</div></td>
-                    <td style={S.td} title={a.status?.message}><span style={S.badge(st.ok, st.warn)}>{st.text}</span>{!a.enabled && <div style={{ fontSize: 10, opacity: .6 }}>已禁用</div>}</td>
-                    <td style={S.td}>{expires ? fmtTime(expires) : '—'}</td>
-                    <td style={S.td}>{checkinText(a)}</td>
-                    <td style={S.td}>{lastCheckinText(a)}</td>
+                    <td style={S.td}><b>{a.remark}</b></td>
+                    <td style={S.td} title={a.status?.message}>
+                      <span style={S.badge(st.ok, st.warn)}>{st.text}</span>
+                      {!a.enabled && <div style={{ fontSize: 10, opacity: .6 }}>已禁用</div>}
+                      {tr && (
+                        <div style={{ fontSize: 11, marginTop: 4, color: tr.ok ? '#2ea043' : '#d1242f' }}>
+                          {testSummary(tr)}
+                        </div>
+                      )}
+                    </td>
+                    <td style={S.td}>
+                      {([
+                        ['env', SOURCE_LABELS.env],
+                        ['file', SOURCE_LABELS.aksk],
+                        ['codearts', SOURCE_LABELS.codearts],
+                      ] as Array<[string, string]>).map(([key, label]) => {
+                        const active = key === sourceKey
+                        return (
+                          <div key={key} style={{ fontSize: 11, opacity: active ? 1 : .45, marginBottom: 2 }}>
+                            {label}
+                            {active && <span style={{ marginLeft: 5, fontSize: 10, color: '#2ea043', fontWeight: 600 }}>当前</span>}
+                            {active && key === 'codearts' && (
+                              <div style={{ fontSize: 10, color: a.expiresAtMs && a.expiresAtMs <= Date.now() ? '#d1242f' : '#b08800' }}>
+                                {temporarySourceText(a.expiresAtMs)}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                      <div style={{ fontSize: 10, opacity: .55 }}>
+                        {a.temporary ? '临时凭证，过期后需刷新码道登录态' : '永久凭证，由插件自动换取并续期 STS'}
+                      </div>
+                    </td>
+                    <td style={S.td}>{stsText(a)}</td>
+                    <td style={S.td}>
+                      {a.credit ? (
+                        <div>{creditText(a.credit)}</div>
+                      ) : (
+                        <div style={{ opacity: .6 }}>{a.creditError ? '额度接口未返回，稍后刷新重试' : '—'}</div>
+                      )}
+                      {a.creditExpiry && (
+                        <div style={{ fontSize: 11, marginTop: 3, color: expiryColor(a.creditExpiry.level) }}>
+                          {a.creditExpiry.message}
+                        </div>
+                      )}
+                    </td>
+                    <td style={S.td}>
+                      <div>{checkinStatusText(a.currentCheckin, a.checkinError)}</div>
+                      <div style={{ fontSize: 10, opacity: .6, marginTop: 3 }}>{checkinText(a)}</div>
+                      <div style={{ fontSize: 10, opacity: .6 }}>{lastCheckinText(a)}</div>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, marginTop: 4 }}>
+                        <input type="checkbox" checked={a.checkin.enabled} onChange={() => void toggleAutoCheckin(a)} disabled={busy} />
+                        自动签到
+                      </label>
+                    </td>
                     <td style={S.td}>
                       <div style={S.row}>
                         <button style={S.btn(false)} onClick={() => void testAccount(a)} disabled={busy}>测试</button>
-                        <button style={S.btn(false)} onClick={() => void checkinAccount(a)} disabled={busy}>签到</button>
+                        <button style={S.btn(false)} onClick={() => void checkinAccount(a)} disabled={busy}>领取</button>
+                        <button style={S.btn(false)} onClick={() => void checkinAll(a)} disabled={busy}>领全部</button>
                         <button style={S.btn(false)} onClick={() => void toggleAccount(a)} disabled={busy}>{a.enabled ? '禁用' : '启用'}</button>
                         <button style={S.btn(false)} onClick={() => startEdit(a)}>编辑</button>
                         <button style={S.btn(false)} onClick={() => void deleteAccount(a)} disabled={busy}>删除</button>
@@ -320,7 +528,7 @@ export function CodeArtsPanel({ t }: PanelProps) {
                   </tr>
                 )
               })}
-              {accounts.length === 0 && <tr><td style={S.td} colSpan={6}>还没有账号，点“新增账号”。</td></tr>}
+              {accounts.length === 0 && <tr><td style={S.td} colSpan={7}>还没有账号，点“新增账号”。</td></tr>}
             </tbody>
           </table>
 
@@ -378,7 +586,7 @@ export function CodeArtsPanel({ t }: PanelProps) {
 
       {tab === 'models' && (
         <div>
-          <p style={S.hint}>每个账号有各自完整模型目录（N 账号 × M 模型）；显示名为“原名-备注名”，此处按账号分别开启/关闭。</p>
+          <p style={S.hint}>每个账号有各自完整模型目录（N 账号 × M 模型）；显示名为“原名-备注名”，此处按账号分别开启/关闭。当前账号共 {models.length} 个模型。</p>
           <div style={S.row}>
             <label style={S.label}>账号</label>
             <select style={{ ...S.input, width: 240 }} value={selected} onChange={(e) => setSelected(e.target.value)}>
@@ -388,19 +596,25 @@ export function CodeArtsPanel({ t }: PanelProps) {
             <button style={S.btn(true)} onClick={() => void refreshModels()} disabled={busy}>从上游刷新模型</button>
           </div>
           <table style={{ ...S.table, marginTop: 10 }}>
-            <thead><tr><th style={S.th}>启用</th><th style={S.th}>显示名</th><th style={S.th}>model_id</th><th style={S.th}>上下文</th><th style={S.th}>最大输出</th><th style={S.th}>倍率</th></tr></thead>
+            <thead><tr><th style={S.th}>启用</th><th style={S.th}>显示名</th><th style={S.th}>model_id</th><th style={S.th}>上下文</th><th style={S.th}>最大输出</th><th style={S.th} title="相对基准价格的消耗倍率，越低越省">倍率</th><th style={S.th} title="码道网关是否为该模型开放图片输入。注意：桥接目前只转发文本，图片会在请求构造阶段被丢弃，因此现在不能真的发图。">👁</th><th style={S.th} title="该模型在码道侧可选的思考强度。注意：网关的 chat 接口不透传强度参数（实测各种字段名与 model 变体均被忽略），因此这里的档位目前只影响 DSH 侧展示，不会改变上游行为。">思考</th></tr></thead>
             <tbody>
               {models.map((m) => (
                 <tr key={m.fullId}>
                   <td style={S.td}><input type="checkbox" checked={!m.disabled} onChange={() => void toggleModel(m)} disabled={busy} /></td>
-                  <td style={S.td}>{m.displayName}</td>
+                  <td style={S.td} title={m.description ?? undefined}>{m.displayName}</td>
                   <td style={{ ...S.td, fontFamily: 'monospace', fontSize: 11 }}>{m.id}</td>
                   <td style={S.td}>{(m.context ?? 0).toLocaleString()}</td>
                   <td style={S.td}>{(m.maxOutput ?? 0).toLocaleString()}</td>
                   <td style={S.td}>{m.ratio ?? '—'}</td>
+                  <td style={S.td} title={m.supportsImages ? '网关支持图片输入（桥接暂只转发文本）' : '网关不支持图片输入'}>
+                    {m.supportsImages ? '👁' : <span style={{ color: 'var(--dsw-alias-label-secondary, #61666b)' }}>—</span>}
+                  </td>
+                  <td style={{ ...S.td, fontSize: 11, opacity: m.strengths?.length ? 1 : 0.25 }}>
+                    {m.strengths?.length ? m.strengths.join(' / ') : '—'}
+                  </td>
                 </tr>
               ))}
-              {models.length === 0 && <tr><td style={S.td} colSpan={6}>该账号暂无模型（可能未登录或尚未刷新）。</td></tr>}
+              {models.length === 0 && <tr><td style={S.td} colSpan={8}>该账号暂无模型（可能未登录或尚未刷新）。</td></tr>}
             </tbody>
           </table>
         </div>
@@ -423,21 +637,47 @@ export function CodeArtsPanel({ t }: PanelProps) {
 
       {tab === 'diagnostics' && (
         <div>
-          <p style={S.hint}>对选中账号执行 STS → 会话密钥 → 模型目录的链路测试。</p>
+          <p style={S.hint}>对选中账号运行完整自检。</p>
           <div style={S.row}>
             <label style={S.label}>账号</label>
             <select style={{ ...S.input, width: 240 }} value={selected} onChange={(e) => setSelected(e.target.value)}>
               {accounts.map((a) => <option key={a.id} value={a.id}>{a.remark}</option>)}
             </select>
-            <button style={S.btn(true)} onClick={() => void runDiag()} disabled={busy}>测试连接</button>
+            <button style={S.btn(true)} onClick={() => void runDiag()} disabled={busy}>运行自检</button>
           </div>
-          {diagResult && <pre style={{ ...S.pre, marginTop: 10 }}>{JSON.stringify(diagResult, null, 2)}</pre>}
+          <div style={{ marginTop: 12 }}>
+            {([
+              ['credentials', '凭证'],
+              ['sts', 'STS 换取'],
+              ['handshake', '密钥协商'],
+              ['models', '模型清单'],
+              ['chat', '对话连通'],
+            ] as Array<[keyof DiagResult, string]>).map(([key, label]) => (
+              <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderBottom: '1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))' }}>
+                <span style={{ width: 7, height: 7, borderRadius: '50%', background: diagColor(diag[key]) }} />
+                <span style={{ flex: 1 }}>{label}</span>
+                <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-secondary, #61666b)' }}>
+                  {diag[key] === 'ok' ? '✓' : diag[key] === 'fail' ? '✗' : diag[key] === 'run' ? '…' : '—'}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
       {tab === 'about' && (
         <div>
           <p style={S.hint}>dsh-connect-madao · 多账号/多模型版本。API Key、账号与模型设置保存在 $DSH_HOME/dsh-connect-madao/state.json；账号凭证按账号单独存储。</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '5px 12px', fontSize: 12 }}>
+            <span style={{ opacity: .6 }}>协议</span>
+            <span>OpenAI Chat Completions 兼容 · /api/v2/chat/completions</span>
+            <span style={{ opacity: .6 }}>鉴权</span>
+            <span>SDK-HMAC-SHA256（AK + SK + STS）</span>
+            <span style={{ opacity: .6 }}>载荷加密</span>
+            <span>P-256 ECDH 协商 + SM4-GCM 载荷加密</span>
+            <span style={{ opacity: .6 }}>Gateway</span>
+            <span style={{ fontFamily: 'monospace', fontSize: 11 }}>snap-access.cn-north-4.myhuaweicloud.com</span>
+          </div>
           {currentAccount && <p style={S.hint}>当前账号：{currentAccount.remark}（{currentAccount.id}）</p>}
         </div>
       )}

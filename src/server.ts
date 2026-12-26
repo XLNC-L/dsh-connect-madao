@@ -22,6 +22,7 @@ import { DEFAULT_CRED_PATH, candidateCredentials, loadCredentials, maskKey, migr
 import { FALLBACK_MODELS, type ModelInfo } from './models.ts'
 import { parseStsIdentity } from './identity.ts'
 import { evaluateExpiry } from './credit-expiry.ts'
+import { CREDIT_BACKOFF_BASE_MS, CREDIT_BACKOFF_MAX_MS, queryCredit, queryCreditWithBackoff, type CreditInfo } from './credit-query.ts'
 import { claimAllCheckins, claimCheckin, queryCheckin, type CheckinState } from './checkin.ts'
 import { chatLog, logDir, summarizeMessages } from './protocol/log.ts'
 import { patchSettings, readSettings } from './settings.ts'
@@ -32,6 +33,8 @@ import { backoffDelayMs, shouldLogFailure } from './retry.ts'
 import type { AutoCheckinScheduler } from './auto-checkin.ts'
 
 export { chatLog }
+export { queryCredit, pickExpiring } from './credit-query.ts'
+export type { CreditInfo } from './credit-query.ts'
 
 export interface ServerOptions {
   port?: number
@@ -1278,95 +1281,8 @@ async function healthz(ctx: Ctx, options: { minimal?: boolean } = {}): Promise<u
   }
 }
 
-/** 积分额度。字段取自 /snap-manager/v1/statistics/plugin 的 metrics。 */
-export interface CreditInfo {
-  /** 套餐总额度 */
-  total: number
-  used: number
-  remain: number
-  /** 基础包 */
-  basic?: { amount: number; used: number; remain: number }
-  /** 赠送包 */
-  bonus?: { amount: number; used: number; remain: number }
-  /** 按需付费包 */
-  onDemand?: { amount: number; used: number; remain: number }
-  /** 累计消耗 token */
-  totalTokens?: number
-  /**
-   * 即将到期的积分数量（上游 package_credit_expiring_amount）。
-   *
-   * 体验版 / 活动赠送的积分按批次到期、过期即清零，这是唯一能提前知道
-   * 「有多少积分要作废」的信号。
-   */
-  expiringAmount?: number
-  /** 套餐周期（上游顶层 start_date / end_date，YYYY-MM-DD） */
-  packageStart?: string
-  packageEnd?: string
-}
-
-function pickMetric(list: any[], name: string): any | undefined {
-  return list.find((m) => m?.name === name)
-}
-
-/**
- * 从汇总指标里取「即将到期」的积分。
- *
- * 上游只在 usageTotalPackageCredit / usageBonusPackageCredit 上带
- * package_credit_expiring_amount，分项指标（basic / onDemand）没有。
- * 2026-11-20 实测两者报的是**同一个值**（33.54，同一批积分），
- * 所以取首个命中就返回 —— 累加会翻倍。
- *
- * 取不到就当 0，绝不因为一个可选字段把整个额度查询打成失败。
- */
-export function pickExpiring(list: any[]): number {
-  for (const name of ['usageTotalPackageCredit', 'usageBonusPackageCredit']) {
-    const m = pickMetric(list, name)
-    if (m && m.package_credit_expiring_amount != null) {
-      const n = Number(m.package_credit_expiring_amount)
-      if (Number.isFinite(n) && n > 0) return n
-    }
-  }
-  return 0
-}
-
-/** 读积分额度。失败返回 null，不影响其它诊断项。 */
-async function queryCredit(client: MadaoClient): Promise<CreditInfo | null> {  try {
-    const r = (await client.getJson('/snap-manager/v1/statistics/plugin')) as {
-      metrics?: any[]
-      start_date?: unknown
-      end_date?: unknown
-    }
-    const list = r?.metrics ?? []
-    const total = pickMetric(list, 'usageTotalPackageCredit')
-    if (!total) return null
-    const pkg = (m: any) =>
-      m ? { amount: Number(m.package_credit_amount ?? 0), used: Number(m.package_credit_used ?? 0), remain: Number(m.package_credit_remain ?? 0) } : undefined
-    const tokens = pickMetric(list, 'usageTokenChatMessages')
-    return {
-      total: Number(total.package_credit_amount ?? 0),
-      used: Number(total.package_credit_used ?? 0),
-      remain: Number(total.package_credit_remain ?? 0),
-      basic: pkg(pickMetric(list, 'usageBasicPackageCredit')),
-      bonus: pkg(pickMetric(list, 'usageBonusPackageCredit')),
-      onDemand: pkg(pickMetric(list, 'usageOnDemandPackageCredit')),
-      totalTokens: tokens ? Number(tokens.usage_token_num ?? 0) : undefined,
-      // package_credit_expiring_amount 只在两个「汇总」指标上出现，
-      // 分项指标（basic / onDemand）没有这个字段，所以取汇总那份。
-      expiringAmount: pickExpiring(list),
-      packageStart: typeof r?.start_date === 'string' ? r.start_date : undefined,
-      packageEnd: typeof r?.end_date === 'string' ? r.end_date : undefined,
-    }
-  } catch {
-    return null
-  }
-}
-
 /** 企业角色信息的缓存时长（10 分钟）。 */
 const ROLES_CACHE_MS = 10 * 60_000
-
-/** 额度接口失败后的退避上限（5 分钟）与基数（30 秒）。 */
-const CREDIT_BACKOFF_BASE_MS = 30_000
-const CREDIT_BACKOFF_MAX_MS = 5 * 60_000
 
 /**
  * 带退避的额度读取。
@@ -1378,35 +1294,7 @@ const CREDIT_BACKOFF_MAX_MS = 5 * 60_000
  * 成功一次立刻清零：这个退避只用来压住连续失败，不是限流器。
  */
 export async function queryCreditThrottled(ctx: Ctx, client: MadaoClient, force = false): Promise<unknown> {
-  const now = Date.now()
-  if (!force && now < ctx.creditRetryAt) {
-    // 退避窗口内：有旧值就给旧值，没有就明说「正在退避」。
-    if (ctx.creditStale) {
-      return {
-        ...ctx.creditStale,
-        staleMs: now - (ctx.creditStale.cachedAt ?? now),
-        creditError: `额度接口暂时不可用，这是上一次的结果（已退避 ${Math.ceil((ctx.creditRetryAt - now) / 1000)}s）`,
-      }
-    }
-    return { creditError: `额度接口暂时不可用，${Math.ceil((ctx.creditRetryAt - now) / 1000)}s 后重试` }
-  }
-  const credit = await queryCredit(client)
-  if (credit) {
-    ctx.creditFailures = 0
-    ctx.creditRetryAt = 0
-    ctx.creditStale = { ...credit, cachedAt: Date.now(), staleMs: 0 } as CreditInfo & { staleMs: number; cachedAt: number }
-    return credit
-  }
-  ctx.creditFailures += 1
-  const delay = backoffDelayMs(ctx.creditFailures, CREDIT_BACKOFF_BASE_MS, CREDIT_BACKOFF_MAX_MS)
-  ctx.creditRetryAt = Date.now() + delay
-  // 只在第一次与每 10 次记一行：持续失败时把日志留给真正有用的信息。
-  if (shouldLogFailure(ctx.creditFailures)) {
-    chatLog(`credit query failed (${ctx.creditFailures} 次，退避 ${Math.round(delay / 1000)}s)`)
-  }
-  return ctx.creditStale
-    ? { ...ctx.creditStale, creditError: '额度接口暂时不可用，这是上一次的结果' }
-    : { creditError: '额度接口暂时不可用' }
+  return queryCreditWithBackoff(client, ctx, force)
 }
 
 /**
@@ -1657,9 +1545,6 @@ export function json(res: ServerResponse, status: number, payload: unknown): voi
   })
   res.end(body)
 }
-
-
-
 
 
 

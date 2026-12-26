@@ -12,6 +12,7 @@ const ALLOWED = new Set([
   'GET /settings',
   'GET /accounts',
   'GET /accounts/status',
+  'GET /accounts/overview',
   'GET /accounts/models',
   'GET /logs',
   'POST /accounts',

@@ -119,6 +119,20 @@ export async function handleMulti(
     return json(res, 200, { ok: true, accounts: await service.statusList() })
   }
 
+  if (method === 'GET' && path === '/accounts/overview') {
+    const parts = {
+      credit: url.searchParams.get('credit') !== '0',
+      roles: url.searchParams.get('roles') !== '0',
+      checkin: url.searchParams.get('checkin') === '1',
+    }
+    const refresh = url.searchParams.get('refresh') === '1'
+    try {
+      return json(res, 200, { ok: true, accounts: await service.overview({ parts, refresh }) })
+    } catch (e) {
+      return json(res, 500, { ok: false, error: { message: `读取账号详情失败：${String((e as Error)?.message ?? e)}` } })
+    }
+  }
+
   if (method === 'POST' && path === '/accounts') {
     let payload: any
     try { payload = await readJson(req, BODY_LIMITS.settings) } catch { return json(res, 400, { error: { message: '请求体不是合法 JSON' } }) }
@@ -194,7 +208,8 @@ export async function handleMulti(
     if (!id) return json(res, 400, { ok: false, error: { message: '缺少账号 id' } })
     const models = service.allAccountModels().filter((m) => m.accountId === id).map((m) => ({
       id: m.id, name: m.name, disabled: m.disabled, context: m.context, maxOutput: m.maxOutput, ratio: m.ratio,
-      supportsImages: m.supportsImages, strengths: m.strengths, fullId: m.fullId, displayName: m.displayName,
+      supportsImages: m.supportsImages, strengths: m.strengths, description: m.description,
+      fullId: m.fullId, displayName: m.displayName,
     }))
     return json(res, 200, { ok: true, models })
   }
@@ -300,10 +315,15 @@ export async function handleMulti(
   if ((method === 'GET' || method === 'POST') && path === '/diag/test') {
     const body = method === 'POST' ? await readJson(req, BODY_LIMITS.settings).catch(() => ({})) : {}
     const id = accountIdOf(url, body) ?? pickAccount(service)
-    if (!id) return json(res, 200, { ok: false, steps: [{ label: '账号', ok: false, detail: '尚未配置账号' }] })
+    if (!id) return json(res, 200, { ok: false, steps: [{ name: '账号', ok: false, detail: '尚未配置账号' }] })
     const r = await service.testAccount(id)
     await hooks.onAccountsChanged?.(id)
-    return json(res, 200, { ok: r.ok, steps: [{ label: '测试连接', ok: r.ok, detail: r.message ?? '' }], message: r.message, models: r.models })
+    return json(res, 200, {
+      ok: r.ok,
+      steps: r.steps?.length ? r.steps : [{ name: '测试连接', ok: r.ok, detail: r.message ?? '' }],
+      message: r.message,
+      models: r.models,
+    })
   }
 
   if ((method === 'GET' || method === 'POST') && path === '/diag/checkin') {
