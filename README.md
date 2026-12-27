@@ -6,7 +6,7 @@
 
 支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时注册、可选的自动签到（默认关闭）。
 
-## 多账号（0.12.0）
+## 多账号（0.12.3）
 
 - 多账号仅通过 AK/SK 登录，数量不限；环境变量、码道客户端登录态各最多保留一个只读特殊账号。
 - 备注名 1–16 位英文字母/数字，默认从 `madao1` 递增；每个账号独立 AK/SK、STS、会话与签到调度。
@@ -15,14 +15,15 @@
 - 单次输出上限以上游网关返回的 `max_tokens` 为准，不再做本地 32768 封顶。理由：对于 1M 上下文来说，即使单次输出 128K，DSH 实际压缩触发取的是 `min(1M - 128K - 64K, 1M * 0.8)`，实际对触发压缩的节点基本没有影响。
 - 设置页可修改本地桥接监听 IP、端口与 API Key（默认 `127.0.0.1:8765` / `bridge-local`）；保存后运行中重绑定，端口占用时自动回退并提示实际端口，无需重启 DSH。
 - provider 路由名改为 `madao-plugin`；在提供 `piAiProviders` 的 DSH（0.3.0-rc.4 已核对）上通过运行时接口自动注册，不写 profile；旧版 DSH 缺少该接口时不自动添加。
-- 不会自动删除旧的 `madao` provider 路由（它可能由其它插件写入）；需要清理时请在 DSH 模型设置中自行移除。
+- 不会自动删除旧的 `madao` provider 路由（它可能由其它插件写入）。如果模型选择器里出现两个「码道 CodeArts」，请删除 profile 中旧的静态 `llm-pi-ai.providers.madao` 路由，保留插件运行时注册的 `madao-plugin`；旧会话需要重新选一次模型。
 - 旧会话因 provider/模型 id 变更需重新选择模型；旧全局自动签到设置不迁移，新账号默认 `09:00 ± 02:00` 且签到默认关闭。
 
-### 积分与账号展示（未发布）
+### 积分与账号展示（0.12.2–0.12.3）
 
 - 设置页的账号表同时显示所有账号各自的积分：`remain / total（已用 used）`，以及沿用 0.11.2 的积分到期提醒和颜色分级。账号之间不汇总、不取平均、不互相覆盖。
 - 输入框状态胶囊折叠时显示每个账号格式化后的剩余积分；展开时每个账号都有一份完整积分块：`remain / total`、已用、赠送余额、基础余额。数字格式与 0.11.2 保持一致：设置页用原始值，胶囊用 `zh-CN`、最多两位小数。
 - 设置页还补齐了每个账号的凭证来源与临时期限、STS 剩余时间、实时签到状态、领取与领全部、自动签到开关、测试摘要，以及模型视觉/思考能力、诊断五步和关于页固定信息。
+- 0.12.3 修正签到奖励显示：奖励金额读取上游活动的 `benefitAmount`（当前活动为「每日签到领50积分」），不再写死 `+100`；`CLAIMED` / `CONFIRMED` 显示「积分已到账」，`CONSUMED` 显示「积分已用完」。签到金额、是否可领和状态以 `GET /v1/ops/delivery?channel=IDE` 为准。
 - 胶囊显示每个账号的角色。按设计，设置页不展示华为云账号名、掩码 AK、掩码 SK、`keyId`；胶囊不展示全局在线状态、全局标题、当前账号名、首字母头像和逐步测试结果。
 - 多账号数据通过 `GET /accounts/overview` 批量读取，每个账号独立缓存和退避；30 秒状态轮询只读缓存，不请求上游额度接口。
 
@@ -32,12 +33,12 @@
 
 在 DSH 的 **插件 → 添加插件** 中输入 `dsh-connect-madao`，安装后重启 DSH。已安装的用户可以单独更新插件，保留原有宿主和设置。
 
-以下是 0.12.0 的已有验证范围。0.12.1 只替换了 provider 自动注册路径；0.3.0-rc.4 的运行时注册仍需安装后实机复核。
+以下是 0.12.2–0.12.3 的已有验证范围。0.3.0-rc.4 已实机验证运行时 provider 注册、多账号桥接与真实上游对话。
 
 | DSH 版本 | 客户端 | 已验证 |
 |---|---|---|
 | 0.2.2-rc.5 | React 18 | 桌面版实际对话，Web 版启动、模型注册、状态胶囊和设置接口 |
-| 0.3.0-rc.4 | React 19 | Web 版启动、内置模型注册、状态胶囊和设置接口。尚未验证真实上游对话 |
+| 0.3.0-rc.4 | React 19 | 桌面版真实上游对话（`/v1/models` 返回 `madao-plugin.<accountId>.<modelId>`，非流式/流式对话 HTTP 200）、运行时 provider 注册、状态胶囊和设置接口 |
 | 0.4.0-alpha.1 | React 19 | 客户端插槽/兼容测试通过；运行时 provider 注册与多账号 API 需实机复核 |
 
 ---
@@ -53,7 +54,7 @@
 | 福利活动（签到 / `confirm` / 多活动白名单 / 到期预警） | ✅ 单测 + 真机验证 |
 | 自动签到（默认关闭 + 开关） | ✅ 真机验证（runs / 节流 / 已领判定） |
 | 设置页、导航图标、插件配置卡片、输入框状态胶囊 | ✅ 两版宿主的插槽注册、静态渲染和卸载测试通过 |
-| 单测总数 | ✅ **239 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
+| 单测总数 | ✅ **243 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
 | 客户端多版本测试 | 在源码目录运行 `npm run test:compat`。测试会在临时目录安装 0.2.2-rc.5 / 0.3.0-rc.4 / 0.4.0-alpha.1 的官方 SlotCore 和对应 React，首次运行需联网。 |
 | 桥接访问控制（拒绝 Origin / Bearer 令牌 / healthz 降级） | ✅ 单测 + 真机鉴权矩阵 5/5 |
 
@@ -91,7 +92,7 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 
 #### 想零配置 → 选第 3 种
 
-如果本机装过**码道客户端**（CodeArts Agent）并且登录过，**可以什么都不填**。
+如果本机装过**国内版码道客户端**（CodeArts Agent）并且登录过，**可以什么都不填**。
 
 插件会读码道存在这里的登录态：
 
@@ -105,6 +106,8 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 再点浮层里的「测试并刷新额度」（或设置页的「测试连接」）就恢复。
 
 临时凭证换不出新的 STS，只有永久 AK/SK 可以。所以想彻底免维护，还是选第 2 种。
+
+> 区域说明：插件默认走国内站 `snap-access.cn-north-4.myhuaweicloud.com` 与 `iam.cn-north-4.myhuaweicloud.com`。如果本机装的是国际版码道客户端（日志里出现 `snap-access.ap-southeast-1.myhuaweicloud.com`），它的登录态与国内账号不通用，客户端提示登录失效不影响使用永久 AK/SK 的插件；请用国内版码道客户端或直接填国内 IAM AK/SK。
 
 ### 2. 重启 DSH
 
@@ -126,7 +129,7 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 插件会按这个值起桥接，并自动把 provider 的 `baseURL` 同步过去；设置面板走同源转发，
 不依赖具体端口，无需额外改动。
 
-**不需要手写任何 YAML**，上游上新模型或调价，重启即同步。目录和桥接不变时不会重复注册；更改桥接端口或 API Key 后会更新运行时路由地址。若 profile 里已经声明同名 `madao-plugin` 路由，插件会跳过并记录冲突。
+**不需要手写任何 YAML**，上游上新模型或调价，重启即同步。目录和桥接不变时不会重复注册；更改桥接端口或 API Key 后会更新运行时路由地址。若 profile 里已经声明同名 `madao-plugin` 路由，插件会跳过并记录冲突。旧版 `llm-pi-ai.providers.madao` 静态路由不会被插件自动删除；如菜单出现重复「码道 CodeArts」，需手动移除旧路由。
 
 此注册使用 DSH 0.3 的 `piAiProviders.register()` / `replace()` 接口（0.3.0-rc.4 已核对），不调用 ConfigEditor，因此不会撞上 HMR 配置写事务。路由只存在于当前进程：插件停用或卸载时自动移除，DSH 重启后由插件重新注册。缺少 `piAiProviders` 的旧版 DSH 不会自动添加 provider，需要手动配置或升级 DSH。
 
@@ -166,6 +169,7 @@ node lib/bin.js models --write # 刷新插件条目补丁；模型目录由插�
 - 失败后按 15 分钟间隔重试；一个账号失败不影响其它账号。
 - 启动后会先跑一轮，减少「窗口内关机、开机后错过」的情况。
 - 账号行显示实时可领取状态、签到计划、最近一次签到结果和积分到账提示。
+- 当前国内网关每日签到活动为 `campaignId=34`「每日签到领50积分」；领取并 `confirm` 后状态为 `CONFIRMED`。余额显示来自 `GET /snap-manager/v1/statistics/plugin` 的 `package_credit_amount / package_credit_used / package_credit_remain`，签到奖励是否体现为余额增加、以及是否跨日保留，由上游记账决定；插件只如实展示网关返回值。
 
 多账号状态、签到计划、桥接设置和胶囊开关落在 `$DSH_HOME/dsh-connect-madao/state.json`（`DSH_HOME` 未设时为 `~/.dsh`，权限 `0600`）；各账号凭证分别存放在账号凭证目录。设置通过桥接的 `GET/POST /settings` 和 `/accounts/*` 接口读写，同样走上面的同源转发。
 
@@ -252,7 +256,8 @@ src/
   sts.ts          IAM 换 STS
   sts-provider.ts STS 缓存与自动续期
   client.ts       协商缓存 + 签名 + 加密请求 + SSE 解密流
-  credentials.ts  凭证加载（env / file）
+   credentials.ts  凭证加载（env / file）
+   codearts-auth.ts 国内版码道客户端登录态只读借用
   checkin.ts      签到：单活动 / 领全部 / confirm / 多活动白名单
   credit-query.ts 共享积分查询、字段解析与失败退避
   credit-expiry.ts 积分到期预警（读 package_credit_expiring_amount）
@@ -271,11 +276,12 @@ src/
   server.ts       OpenAI 兼容 HTTP 服务（含 /diag/*、/settings、/v1/*）
   index.ts        插件入口、多账号调度与 provider 注册
   bin.ts          CLI：serve / doctor / models
-  client/
-    index.ts      客户端插件入口（apply/inject/name；注册 settings.section 等槽位）
-    MultiPanel.tsx 多账号设置面板（账号 / 界面与桥接 / 模型 / 日志 / 诊断 / 关于）
-    Panel.tsx     旧单账号设置面板（兼容保留，未挂载）
-    credit-format.ts 设置页与胶囊共用的积分格式化规则
+   client/
+     index.ts      客户端插件入口（apply/inject/name；注册 settings.section 等槽位）
+     MultiPanel.tsx 多账号设置面板（账号 / 界面与桥接 / 模型 / 日志 / 诊断 / 关于）
+     Panel.tsx     旧单账号设置面板（兼容保留，未挂载）
+     credit-format.ts 设置页与胶囊共用的积分格式化规则
+     checkin-format.ts 签到状态文案纯函数（读取活动 benefitAmount，不写死奖励积分）
     ComposerChip.tsx 输入框状态胶囊
     settings.ts   客户端设置 store（订阅 + localStorage 首屏缓存）
     SectionIcon.tsx 设置页侧栏「码道」图标
@@ -325,7 +331,7 @@ lib/              构建产物
   用户观感就是「莫名其妙中断」。现在按 OpenAI 标准原样透传分片
   （`id`+`name` 在第一帧，`arguments` 后续逐片累积，`index` 标识同一调用）。
 - **图片输入**（0.4.0 起）支持 OpenAI 的 `image_url` 消息格式。请在模型列表选择标有 👁 的模型。音频和 `file` 类型仍会返回 `400 unsupported_content`。
-- **活动签到**支持手动领取和可选的自动签到。可领取的活动、积分数量和有效期以账号页为准。
+- **活动签到**支持手动领取和可选的自动签到。可领取的活动、积分数量和有效期以账号页为准；0.12.3 起奖励数字按活动 `benefitAmount` 显示，不再写死 100。当前国内网关每日签到为 50 积分；若签到前余额为 `0/9000`、签到后变为 `50/9050`，表示签到已到账，跨日是否保留以网关额度为准。
 
 - **并发上限 3 个会话**（`TM.00001041`）。网关按 `user-session-id` 头计会话数，
   早期版本没带这个头，每次请求都被算作新会话，重启几次就把名额占满。
@@ -333,8 +339,7 @@ lib/              构建产物
   busy/idle，让名额及时释放。万一仍撞上，等 1–2 分钟让旧会话过期。
 - **IAM 换 STS 有频率限制**，短时间反复换会触发 `forbidden`，等约 1 分钟恢复。
   插件已做缓存与提前 10 分钟续期。
-- **额度是实时值**：基础包 500 + 赠送包（活动得来，可能有过期时间）= 总额。
-  数字会随使用和活动变化，以网关返回为准。
+- **额度是实时值**：总额、已用、剩余和到期提醒均来自 `GET /snap-manager/v1/statistics/plugin` 的 `metrics[]`。体验版等套餐可能把全部额度放在 `usageBonusPackageCredit`，`usageBasicPackageCredit` 为 0；数字会随使用、套餐和活动变化，以网关返回为准，插件不缓存伪造余额。
 - **DSH 的上下文估算是虚高的**：pi-ai 在发请求前会自己估算上下文，把 `tools` 的
   JSON schema 按接近 1 token/字符 算，而那是英文+JSON，真实只有 1/3 左右。
   DSH 自带几百个工具，光 tools 就可能被估成十几二十万 token —— 于是 202752 的
