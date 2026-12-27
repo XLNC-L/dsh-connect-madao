@@ -713,9 +713,9 @@ export function CodeArtsPanel({ t }: PanelProps) {
                     「暂无可领取的签到奖励」，看起来像没签到 —— 实测踩到。
                   */}
                   {checkin.status === "CLAIMED" || checkin.status === "CONFIRMED" || checkin.status === "CONSUMED"
-                    ? t("checkin.done", { n: checkin.amount ?? 100 })
+                    ? t("checkin.done", { n: checkin.amount ?? 50 })
                     : checkin.claimable
-                      ? t("checkin.available", { n: checkin.pendingAmount ?? 100 })
+                      ? t("checkin.available", { n: checkin.pendingAmount ?? 50 })
                       : t("checkin.idle")}
                 </span>
                 {checkin.claimable ? (

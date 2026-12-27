@@ -18,6 +18,7 @@ import {
   type CreditInfo,
 } from './credit-format.ts'
 import { getSettings, loadSettings, saveSettings, subscribeSettings, type SettingsPayload } from './settings.ts'
+import { checkinStatusText, type CheckinState } from './checkin-format.ts'
 
 interface AccountRow {
   id: string
@@ -49,16 +50,6 @@ interface AccountRow {
 
 interface BridgeConfig { host: string; port: number; apiKey: string }
 interface ModelRow { id: string; name: string; disabled: boolean; fullId: string; displayName: string; context?: number; maxOutput?: number; ratio?: string; supportsImages?: boolean; strengths?: string[]; description?: string }
-
-interface CheckinState {
-  ok: boolean
-  available: boolean
-  status?: string | null
-  claimable?: boolean
-  pendingAmount?: number
-  amount?: number
-  reason?: string
-}
 
 interface TestStep {
   name: string
@@ -138,16 +129,6 @@ function stsText(a: AccountRow): string {
   if (!expires) return 'provided'
   const left = Math.max(0, Math.round((expires - Date.now()) / 1000))
   return `${new Date(expires).toLocaleString()} · 剩 ${left}s`
-}
-
-function checkinStatusText(c: CheckinState | undefined, error?: string): string {
-  if (!c) return error ? '签到状态暂时查询不到' : '—'
-  if (c.available === false) return c.reason ?? '签到状态暂时查询不到'
-  if (c.status === 'CLAIMED' || c.status === 'CONFIRMED' || c.status === 'CONSUMED') {
-    return `今日已签到，+${c.amount ?? 100} 积分已到账`
-  }
-  if (c.claimable) return `可领取 ${c.pendingAmount ?? 100} 积分`
-  return '暂无可领取的签到奖励'
 }
 
 function testSummary(r: TestResult): string {
