@@ -365,6 +365,8 @@ lib/              构建产物
 
 ## 致谢
 
+- **[@xizaoqpf](https://github.com/xizaoqpf)** —— 0.12.0–0.12.2 的多账号 AK/SK、每账号模型与自动签到计划、DSH 0.3+ 运行时 provider 注册、推理等级记忆、积分与账号展示，来自他的
+  [PR #6](https://github.com/XLNC-L/dsh-connect-madao/pull/6)。
 - **[@IosephusChen](https://github.com/IosephusChen)** —— 0.11.0 的桥接加固与稳定性修复
   （拒绝浏览器来源 + Bearer 鉴权、停止时中止上游、错误帧不再补收尾、换账号清状态、
   模型落盘缓存、额度/STS 退避、HMR 事务重投）来自他的
