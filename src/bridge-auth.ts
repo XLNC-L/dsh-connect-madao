@@ -34,8 +34,8 @@ export function hasBrowserOrigin(req: IncomingMessage): boolean {
 }
 
 /** 请求是否携带正确的桥接令牌。 */
-export function isAuthorized(req: IncomingMessage): boolean {
-  return req.headers.authorization === BRIDGE_AUTH_HEADER
+export function isAuthorized(req: IncomingMessage, token: string = BRIDGE_TOKEN): boolean {
+  return req.headers.authorization === `Bearer ${token}`
 }
 
 /**
@@ -58,9 +58,11 @@ export function decideRequest(
   method: string | undefined,
   pathname: string,
   headers: { origin?: string; authorization?: string },
+  tokens: string | readonly string[] = BRIDGE_TOKEN,
 ): BridgeDecision {
   const hasOrigin = typeof headers.origin === 'string' && headers.origin.length > 0
-  const authorized = headers.authorization === BRIDGE_AUTH_HEADER
+  const allowed = typeof tokens === 'string' ? [tokens] : [...tokens]
+  const authorized = allowed.some((token) => headers.authorization === `Bearer ${token}`)
   if (hasOrigin) {
     return { kind: 'reject', status: 403, message: '浏览器来源不允许访问本机桥', type: 'forbidden_origin' }
   }
@@ -69,7 +71,7 @@ export function decideRequest(
   if (method === 'OPTIONS') return { kind: 'preflight' }
   if (method === 'GET' && pathname === '/healthz') return { kind: 'healthz', minimal: !authorized }
   if (!authorized) {
-    return { kind: 'reject', status: 401, message: `需要 Authorization: ${BRIDGE_AUTH_HEADER}`, type: 'unauthorized' }
+    return { kind: 'reject', status: 401, message: `需要 Authorization: Bearer ${allowed[0] ?? BRIDGE_TOKEN}`, type: 'unauthorized' }
   }
   return { kind: 'allow' }
 }

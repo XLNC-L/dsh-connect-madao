@@ -1,11 +1,11 @@
 /**
  * dsh-connect-madao 的类型声明。
  *
- * 宿主侧入口启动本地桥接、通过 DSH ConfigEditor 合并模型清单到现有渠道配置，
+ * 宿主侧入口启动本地桥接、通过 DSH 的 pi-ai 运行时接口注册模型路由，
  * 并注册已认证的远程设置转发。这里的类型只描述插件自身的导出面，不导入 DSH 内部包。
  */
 
-/** Host 侧的 Cordis 上下文；需要 connection、configEditor 和 effect。 */
+/** Host 侧的 Cordis 上下文；需要 connection 和 effect，piAiProviders 由可选注入提供。 */
 export interface PluginContext {
   connection: {
     fetch: {
@@ -24,7 +24,7 @@ export interface PluginContext {
 export interface MadaoConfig {
   /** 置为 false 时不启动桥接服务 */
   enabled?: boolean
-  /** 桥接监听端口，默认 8765 */
+  /** 旧版本桥接端口；首次迁移时作为 bridge.port 初值 */
   port?: number
   /** 覆盖默认网关地址 */
   gateway?: string
@@ -32,16 +32,16 @@ export interface MadaoConfig {
   ak?: string
   /** 直接内联永久 SK */
   sk?: string
-  /** 启动时是否从网关刷新目录；false 使用兜底目录，仍合并到 DSH 渠道配置 */
+  /** 启动时是否从网关刷新目录；false 使用兜底目录，仍注册到 DSH 运行时路由 */
   autoSyncModels?: boolean
 }
 
 /** provider 在 DSH 里的渠道键。 */
-export declare const PROVIDER: 'madao'
+export declare const PROVIDER: 'madao-plugin'
 
 export declare const name: 'dsh-connect-madao'
 
-/** 必需的 Host 服务：connection（远程设置转发）和 configEditor（模型渠道合并）。 */
+/** 必需的 Host 服务：connection（远程设置转发）；piAiProviders 为可选运行时依赖。 */
 export declare const inject: string[]
 
 /** 凭证文件默认位置：~/.dsh-connect-madao/credentials.json */

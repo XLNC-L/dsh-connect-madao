@@ -1,7 +1,7 @@
 /**
  * Refresh the bundle's connector entry before packing. No credentials or
- * network access are needed: model configuration is merged by the running
- * plugin through DSH ConfigEditor, never by the bundle patch.
+ * network access are needed: model routes are registered at runtime through
+ * DSH's pi-ai service, never by the bundle patch.
  */
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -13,5 +13,5 @@ if (result.error) {
   console.error(`✗ 同步失败：${result.error}`)
   process.exitCode = 1
 } else {
-  console.log(`✓ cordis.patch.yml ${result.changed ? '已更新' : '已是最新'}（仅插件条目；模型由 ConfigEditor 合并）`)
+  console.log(`✓ cordis.patch.yml ${result.changed ? '已更新' : '已是最新'}（仅插件条目；模型由运行时 provider 接口注册）`)
 }

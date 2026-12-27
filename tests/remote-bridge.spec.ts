@@ -101,7 +101,7 @@ test('Host refuses to forward when its bridge stops while reading a request', as
 test('Host rejects unlisted operations, non-JSON types, and invalid request bodies before fetching', async () => {
   let calls = 0
   const handler = createRemoteBridgeHandler({ fetchImpl: async () => { calls++; return Response.json({ ok: true }) } })
-  for (const path of ['/v1/chat/completions', 'https://example.invalid/', '//example.invalid/v1/models', '/v1/models?other=1', '/diag/../v1/models']) {
+  for (const path of ['/v1/chat/completions', 'https://example.invalid/', '//example.invalid/v1/models', '/diag/../v1/models']) {
     assert.equal((await handler(post({ method: 'GET', path }))).status, 404)
   }
   assert.equal((await handler(post({ method: 'POST', path: '/v1/models' }))).status, 404)

@@ -21,7 +21,7 @@ const children = {
   'conversation.input.right': { kind: 'list', scope: 'session' },
 }
 
-for (const [version, react] of [['0.2.2-rc.5', '18.3.1'], ['0.3.0-rc.4', '19.3.1']]) {
+for (const [version, react] of [['0.2.2-rc.5', '18.3.1'], ['0.3.0-rc.4', '19.3.1'], ['0.4.0-alpha.1', '19.3.1']]) {
   test(`DSH ${version} / React ${react} — published client and four UI entries`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'madao-client-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))

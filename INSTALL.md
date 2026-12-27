@@ -80,7 +80,7 @@ AK/SK → IAM 换 STS → SDK-HMAC-SHA256 签名 → P-256 协商 → SM4-GCM �
 
 ## 安装后会发生什么
 
-插件管理器把软件包写入当前 profile 的 `dependencies`，并把组合包加入 `dsh.profile.bundles`。启动时，DSH 加载插件自带的 `cordis.patch.yml`，插件再通过 ConfigEditor 合并 `madao` 模型渠道，保留其他渠道。
+插件管理器把软件包写入当前 profile 的 `dependencies`，并把组合包加入 `dsh.profile.bundles`。启动时，DSH 加载插件自带的 `cordis.patch.yml`，插件再通过 DSH 的 pi-ai 运行时接口注册 `madao-plugin` provider，不写 profile。
 
 ---
 
@@ -189,7 +189,6 @@ IAM 换 STS 太频繁被限流。等约 1 分钟。插件已做缓存和提前�
 在插件管理页卸载 `dsh-connect-madao`。如果不再使用码道，请在模型设置中手动移除保留的 `madao` 渠道。
 
 凭证文件 `%USERPROFILE%\.dsh-connect-madao\` 可以一并删掉。
-
 
 
 

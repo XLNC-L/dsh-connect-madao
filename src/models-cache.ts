@@ -31,9 +31,6 @@ export const MODELS_CACHE_PATH = join(CACHE_DIR, 'models-cache.json')
 /** 缓存里记的格式版本；字段变化时递增，旧缓存自动丢弃。 */
 const CACHE_VERSION = 1
 
-/** 单次输出上限：旧缓存里的 65536 之类必须收敛回这里。 */
-const MAX_OUTPUT_CAP = 32768
-
 export interface ModelsCache {
   version: number
   /** 上次成功同步的时间（epoch ms），只用于诊断 */
@@ -59,8 +56,8 @@ function normalizeModel(raw: unknown): ModelInfo | null {
     id,
     name: typeof raw.name === 'string' && raw.name !== '' ? raw.name : id,
     context: Number.isFinite(context) && context > 0 ? context : 0,
-    // 上限必须收敛：0.1.4 时代留下的 65536 会让 DSH 的压缩预留吃掉半个窗口。
-    maxOutput: Number.isFinite(maxOutput) && maxOutput > 0 ? Math.min(maxOutput, MAX_OUTPUT_CAP) : MAX_OUTPUT_CAP,
+    // 以上游返回为准；缓存只做合法性检查，不再做上限收敛。
+    maxOutput: Number.isFinite(maxOutput) && maxOutput > 0 ? Math.round(maxOutput) : 32768,
     ...(typeof raw.ratio === 'string' ? { ratio: raw.ratio } : {}),
     supportsImages: raw.supportsImages === true,
     strengths,

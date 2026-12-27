@@ -155,7 +155,7 @@ chat done stream model=GLM-5.2 finish=stop content=0(0段) reasoning=1752(308段
 所以：**要明显改变思考深度，用三档模型并选 `low` 或 `max`**；GLM-5.2 那两个只适合微调。
 
 档位列表由网关动态下发（`POST /v1/model/thinking-variants`），码道更新后可能增加 ——
-插件每次启动重新拉取，并通过 DSH ConfigEditor 合并更新 `madao` 模型目录，保留其他渠道；bundle 补丁只保留插件条目。
+插件每次启动重新拉取，并通过 DSH 的 pi-ai 运行时接口更新 `madao-plugin` 模型路由，不写 profile；bundle 补丁只保留插件条目。
 
 ---
 
@@ -295,4 +295,3 @@ DSH 看 tokens   →  1M 窗口的模型，压缩阈值 838K
 3. DSH 版本 + 插件版本
 
 有这三样基本能定位。光说"不工作了"没法查。
-

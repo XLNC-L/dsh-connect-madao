@@ -3,8 +3,7 @@
  *
  * 钉死的契约：
  *   - 网关断线重启后，模型清单来自缓存而不是写死在源码里的旧兜底表；
- *   - 缓存里的 `maxOutput` 一律收敛到 32768（0.1.4 时代留下的 65536 会让
- *     DSH 的压缩预留吃掉半个上下文窗口）；
+ *   - 缓存里的 `maxOutput` 保留上游返回值（不再做 32768 封顶）；
  *   - 坏 JSON / 版本不符 / 字段全非法 / 空清单都不抛，也不覆盖已有缓存。
  */
 
@@ -61,7 +60,7 @@ test('版本不符的缓存整体丢弃（字段变了就不信旧数据）', as
   })
 })
 
-test('旧缓存里的 65536 被收敛到 32768', async () => {
+test('缓存保留上游返回的 maxOutput（65536 不再被收敛到 32768）', async () => {
   await withDir(async (dir) => {
     const path = join(dir, 'big.json')
     await writeFile(
@@ -75,7 +74,7 @@ test('旧缓存里的 65536 被收敛到 32768', async () => {
     )
     const models = await readModelsCache(path)
     assert.equal(models.length, 1)
-    assert.equal(models[0]!.maxOutput, 32768)
+    assert.equal(models[0]!.maxOutput, 65536)
   })
 })
 

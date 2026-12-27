@@ -1,5 +1,5 @@
 # 由 dsh-connect-madao 自动生成，请勿手工编辑。
-# 模型目录由插件通过 DSH ConfigEditor 合并到现有渠道配置。
+# 模型路由由插件在运行时通过 DSH pi-ai 接口注册，不写 profile。
 - insert:
     - id: dsh-connect-madao
       name: dsh-connect-madao

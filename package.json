@@ -2,11 +2,12 @@
   "name": "dsh-connect-madao",
   "displayName": "DSH Connect 码道",
   "description": "把华为云码道（CodeArts Agent）的模型接入 DeepSeek Harness：自签 SDK-HMAC-SHA256、P-256 密钥协商与 SM4-GCM 载荷加密，对外提供 OpenAI 兼容接口，并带设置面板与状态胶囊。",
-  "version": "0.11.2",
+  "version": "0.12.2",
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.2-rc.5"
   },
   "bin": {
     "dsh-connect-madao": "lib/bin.js"
@@ -47,7 +48,8 @@
         "@deepseek-ai/dsh-client-locale"
       ],
       "platform": "web"
-    }
+    },
+    "manifestVersion": 1
   },
   "scripts": {
     "serve": "node --experimental-strip-types src/bin.ts serve",
@@ -57,7 +59,10 @@
     "test": "node --test --experimental-strip-types tests/*.spec.ts",
     "test:compat": "node --test tests/dsh-client.compat.mjs",
     "sync-patch": "node --experimental-strip-types sync-patch.ts",
-    "prepack": "node --experimental-strip-types sync-patch.ts || echo \"[warn] patch 同步失败，沿用现有文件\""
+    "prepack": "npm run build && node --experimental-strip-types sync-patch.ts",
+    "build:host": "node scripts/build-host.mjs",
+    "build:client": "node build-client.mjs",
+    "build": "npm run build:host && npm run build:client"
   },
   "peerDependencies": {
     "react": "^18.2.0 || ^19.3.1"
@@ -81,5 +86,9 @@
   "author": "XLNC-L",
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
   }
 }

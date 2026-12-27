@@ -1,7 +1,7 @@
 /**
- * The bundle patch owns only the connector entry. Model routes are merged at
- * runtime through ConfigEditor; a bundle-level providers map replaces user
- * channels when configuration layers are composed.
+ * The bundle patch owns only the connector entry. The running plugin registers
+ * its model route through DSH's pi-ai runtime service; a bundle-level providers
+ * map would replace user channels when configuration layers are composed.
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import type { ModelInfo } from './models.ts'
@@ -9,7 +9,7 @@ import type { ModelInfo } from './models.ts'
 /** Retain the optional catalog argument for CLI callers; never render providers. */
 export function renderPatch(_models?: ModelInfo[]): string {
   return `# 由 dsh-connect-madao 自动生成，请勿手工编辑。
-# 模型目录由插件通过 DSH ConfigEditor 合并到现有渠道配置。
+# 模型路由由插件在运行时通过 DSH pi-ai 接口注册，不写 profile。
 - insert:
     - id: dsh-connect-madao
       name: dsh-connect-madao

@@ -17,8 +17,9 @@
  *   conversation.input.right — 输入框右侧（状态胶囊）
  */
 
-import { CodeArtsPanel } from './Panel.tsx'
+import { CodeArtsPanel } from './MultiPanel.tsx'
 import { ComposerChip } from './ComposerChip.tsx'
+import { installEffortObserver } from './effortMemory.ts'
 import { SettingsSectionIcon } from './SectionIcon.tsx'
 
 export const name = 'dsh-connect-madao-client'
@@ -254,6 +255,11 @@ const en: Record<string, string> = {
 export function apply(ctx: any): void {
   const namespace = 'settings.madao'
 
+  // 推理等级记忆：观察会话选择折叠，切走再切回时回填上次显式选过的等级。
+  // sessions / remote 服务晚于本插件就绪，且 remote.session 受注入保护，
+  // 由 installEffortObserver 用子注入等它们就绪后再创建观察器；缺失时静默降级。
+  installEffortObserver(ctx)
+
   try {
     ctx.effect(
       () => ctx.locale.register(namespace, { zh, en }),
@@ -336,7 +342,11 @@ export function apply(ctx: any): void {
           id: 'dsh-connect-madao-chip',
           order: 6,
           locale: namespace,
-          inject: () => ({ t }),
+          // 会话级 slot 的注入回调首参是 sessionId（渲染器声明派生参数）。
+          inject: (...args: unknown[]) => ({
+            t,
+            sessionId: typeof args[0] === 'string' ? args[0] : undefined,
+          }),
         },
         ComposerChip,
       ),
@@ -345,8 +355,6 @@ export function apply(ctx: any): void {
     console.warn('[dsh-connect-madao] composer chip register failed:', err)
   }
 }
-
-
 
 
 

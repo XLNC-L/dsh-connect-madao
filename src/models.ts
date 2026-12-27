@@ -51,20 +51,19 @@ export interface ModelInfo {
 }
 
 /**
- * 单次输出上限的封顶值。
+ * 单次输出上限：以上游网关返回为准，不再做本地封顶。
  *
- * DSH 的压缩策略按 `contextWindow - maxTokens - headroomTokens` 算可用空间，
- * 其中 headroomTokens 默认就是 65536。网关给所有模型都标 65536 的 max_tokens，
- * 直接照抄等于把窗口的一大半锁死在「预留输出」上 —— 202752 的 GLM-5.2 只剩
- * 约 71k 可用，切模型时就报 `compaction still above threshold`。
- *
- * 32768 token 约 2.4 万汉字，日常够用；让出来的窗口更值钱。
+ * 以前这里把网关的 max_tokens 收敛到 32768，理由是 DSH 的压缩策略会同时预留
+ * maxTokens 和 headroomTokens。现在按实际使用要求改为直接采用网关返回值；
+ * 只有网关没给（或值非法）时才回退到内置兜底清单/默认值。
  */
-const MAX_OUTPUT_CAP = 32768
+const DEFAULT_MAX_OUTPUT = 32768
 
-function clampMaxOutput(fromGateway: number | undefined, fallback: number | undefined): number {
-  const base = fromGateway && fromGateway > 0 ? fromGateway : (fallback ?? MAX_OUTPUT_CAP)
-  return Math.min(base, MAX_OUTPUT_CAP)
+function normalizeMaxOutput(fromGateway: number | undefined, fallback: number | undefined): number {
+  const raw = Number(fromGateway)
+  if (Number.isFinite(raw) && raw > 0) return Math.round(raw)
+  const fb = Number(fallback)
+  return Number.isFinite(fb) && fb > 0 ? Math.round(fb) : DEFAULT_MAX_OUTPUT
 }
 
 /**
@@ -115,12 +114,8 @@ export async function discoverModels(client: MadaoClient): Promise<{ models: Mod
           id: m.model_id,
           name: m.model_name || m.model_id,
           context: m.context_window ?? fb?.context ?? 0,
-          // 单次输出上限不能照抄网关的 max_tokens。DSH 的压缩逻辑会把它
-          // 当作 reservedCompletionTokens 从窗口里扣掉，同时还会再扣一份
-          // headroomTokens（默认 65536）。照抄 65536 的话，202752 的窗口
-          // 只剩 ~71k 可用，稍微长一点的会话就切不过去。
-          // 这里封顶 MAX_OUTPUT_CAP，把剩下的还给对话上下文。
-          maxOutput: clampMaxOutput(m.max_tokens, fb?.maxOutput),
+          // 单次输出上限以上游网关返回值为准；只有网关缺失/非法时才用兜底。
+          maxOutput: normalizeMaxOutput(m.max_tokens, fb?.maxOutput),
           ratio: m.credit?.[0]?.ratio_display,
           supportsImages: m.supports_images === true,
           strengths: v?.strengths ?? [],
