@@ -20,6 +20,7 @@
 import { CodeArtsPanel } from './MultiPanel.tsx'
 import { ComposerChip } from './ComposerChip.tsx'
 import { installEffortObserver } from './effortMemory.ts'
+import { installSelectionWatcher } from './selectionWatch.ts'
 import { SettingsSectionIcon } from './SectionIcon.tsx'
 
 export const name = 'dsh-connect-madao-client'
@@ -259,6 +260,10 @@ export function apply(ctx: any): void {
   // sessions / remote 服务晚于本插件就绪，且 remote.session 受注入保护，
   // 由 installEffortObserver 用子注入等它们就绪后再创建观察器；缺失时静默降级。
   installEffortObserver(ctx)
+
+  // Issue #7：胶囊的模型可见性——切到其它 provider 时隐藏码道余额胶囊。
+  // 同样等服务就绪后创建；服务缺失时保持旧行为（只看设置开关）。
+  installSelectionWatcher(ctx)
 
   try {
     ctx.effect(

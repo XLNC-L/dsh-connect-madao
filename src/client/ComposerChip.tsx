@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { bridgeJson } from './bridge.ts'
 import { fmtCredit, type CreditExpiry, type CreditInfo } from './credit-format.ts'
 import { observeEfforts } from './effortMemory.ts'
+import { observeSelection, selectionIsMadao } from './selectionWatch.ts'
 import { getSettings, loadSettings, subscribeSettings } from './settings.ts'
 
 /** 状态胶囊：同时展示所有已设置账号的状态，不再只显示单账号。 */
@@ -58,6 +59,14 @@ export function ComposerChip({ t, sessionId }: ChipProps) {
     void loadSettings()
     return stop
   }, [])
+
+  // Issue #7：胶囊只反映码道自己的账号余额，切到别的 provider 时应隐藏。
+  // `undefined` = 还读不到模型选择（旧版 DSH / 服务未就绪），按旧行为照常显示。
+  const [onMadao, setOnMadao] = useState<boolean | undefined>(undefined)
+  useEffect(() => {
+    if (!sessionId) return
+    return observeSelection(sessionId, (provider) => setOnMadao(selectionIsMadao(provider)))
+  }, [sessionId])
 
   // 推理等级记忆：订阅本会话的模型选择折叠（切走再切回时回填上次显式选过的等级）。
   useEffect(() => {
@@ -127,7 +136,9 @@ export function ComposerChip({ t, sessionId }: ChipProps) {
     } finally { setBusy(false) }
   }, [refresh])
 
-  if (!visible) return null
+  // Issue #7：设置开关关闭，或当前模型不属于码道路由时，不渲染胶囊。
+  // `onMadao === undefined` 表示读不到模型选择，此时保持旧行为（照常显示）。
+  if (!visible || onMadao === false) return null
 
   return (
     <div ref={boxRef} style={{ position: 'relative', display: 'inline-flex' }}>
