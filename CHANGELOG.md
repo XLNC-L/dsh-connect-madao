@@ -3,7 +3,17 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
 本版 0.12.0–0.12.2 来自 [@xizaoqpf](https://github.com/xizaoqpf) 的
-[PR #6](https://github.com/XLNC-L/dsh-connect-madao/pull/6)。
+[PR #6](https://github.com/XLNC-L/dsh-connect-madao/pull/6)；
+0.12.4 的状态胶囊模型可见性来自
+[@kevindawn11-hash](https://github.com/kevindawn11-hash) 的
+[PR #7](https://github.com/XLNC-L/dsh-connect-madao/pull/7)。
+
+## 0.12.4 — 2026-12-30
+
+- **状态胶囊只在选中码道模型时显示**：新增 `src/client/selectionWatch.ts`，订阅会话 `modelSelection` 投影，按与推理等级记忆相同的折叠规则（先 `next` 后 `lastUsed`）读取当前 provider。`ComposerChip` 在设置开关 `composerChip` 之外增加模型归属守卫：当前 provider 不是 `madao-plugin`（含其点分前缀）时隐藏码道余额胶囊，切回码道后重新显示；读不到模型选择时保持旧行为（照常显示）。观察器只注入 `sessions`，不访问注入受限的 `remote.session`。来自 [@kevindawn11-hash](https://github.com/kevindawn11-hash) 的 [PR #7](https://github.com/XLNC-L/dsh-connect-madao/pull/7)（关联 Issue #8）。
+- **测试**：250 项单测全绿（DSH 0.3.0-rc.4 运行时 Node v24.22.3），其中 7 项为本次新增的胶囊模型可见性用例。
+- **真机验收**：DSH 0.3.0-rc.4 桌面版实机验证通过——选中码道模型显示胶囊、切到 DeepSeek Account / WorkBuddy 隐藏、切回码道恢复。
+- **发布说明**：0.12.3 的签到奖励显示修正当日只推送了 `main`，没有单独发布 npm / tag；0.12.4 是包含 0.12.3 + PR #7 的正式发布版本。
 
 ## 0.12.3 — 2026-12-27
 

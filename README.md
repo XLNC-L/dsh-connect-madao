@@ -6,7 +6,7 @@
 
 支持远程/NAS 部署（请求经 DSH 同源转发）、模型渠道运行时注册、可选的自动签到（默认关闭）。
 
-## 多账号（0.12.3）
+## 多账号（0.12.0–0.12.4）
 
 - 多账号仅通过 AK/SK 登录，数量不限；环境变量、码道客户端登录态各最多保留一个只读特殊账号。
 - 备注名 1–16 位英文字母/数字，默认从 `madao1` 递增；每个账号独立 AK/SK、STS、会话与签到调度。
@@ -26,6 +26,7 @@
 - 0.12.3 修正签到奖励显示：奖励金额读取上游活动的 `benefitAmount`（当前活动为「每日签到领50积分」），不再写死 `+100`；`CLAIMED` / `CONFIRMED` 显示「积分已到账」，`CONSUMED` 显示「积分已用完」。签到金额、是否可领和状态以 `GET /v1/ops/delivery?channel=IDE` 为准。
 - 胶囊显示每个账号的角色。按设计，设置页不展示华为云账号名、掩码 AK、掩码 SK、`keyId`；胶囊不展示全局在线状态、全局标题、当前账号名、首字母头像和逐步测试结果。
 - 多账号数据通过 `GET /accounts/overview` 批量读取，每个账号独立缓存和退避；30 秒状态轮询只读缓存，不请求上游额度接口。
+- 0.12.4 状态胶囊按模型显示：仅在当前选中码道路由（`madao-plugin` 及其点分前缀）时显示，切到 DeepSeek Account / Trae / WorkBuddy 等其它 provider 自动隐藏，切回码道后恢复；读不到模型选择时保持照常显示，设置里的 `composerChip` 关闭时仍始终隐藏。来自 [@kevindawn11-hash](https://github.com/kevindawn11-hash) 的 [PR #7](https://github.com/XLNC-L/dsh-connect-madao/pull/7)。
 
 **[npm](https://www.npmjs.com/package/dsh-connect-madao) · [离线安装包](https://github.com/XLNC-L/dsh-connect-madao/releases/latest) · [安装指南](./INSTALL.md) · [常见问题](./FAQ.md) · [更新日志](./CHANGELOG.md)**
 
@@ -33,7 +34,7 @@
 
 在 DSH 的 **插件 → 添加插件** 中输入 `dsh-connect-madao`，安装后重启 DSH。已安装的用户可以单独更新插件，保留原有宿主和设置。
 
-以下是 0.12.2–0.12.3 的已有验证范围。0.3.0-rc.4 已实机验证运行时 provider 注册、多账号桥接与真实上游对话。
+以下是 0.12.2–0.12.4 的已有验证范围。0.3.0-rc.4 已实机验证运行时 provider 注册、多账号桥接、真实上游对话，以及状态胶囊的模型可见性。
 
 | DSH 版本 | 客户端 | 已验证 |
 |---|---|---|
@@ -53,8 +54,8 @@
 | OpenAI 兼容 HTTP 服务 | ✅ 流式 + 非流式均验证 |
 | 福利活动（签到 / `confirm` / 多活动白名单 / 到期预警） | ✅ 单测 + 真机验证 |
 | 自动签到（默认关闭 + 开关） | ✅ 真机验证（runs / 节流 / 已领判定） |
-| 设置页、导航图标、插件配置卡片、输入框状态胶囊 | ✅ 两版宿主的插槽注册、静态渲染和卸载测试通过 |
-| 单测总数 | ✅ **243 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`） |
+| 设置页、导航图标、插件配置卡片、输入框状态胶囊 | ✅ 两版宿主的插槽注册、静态渲染和卸载测试通过；0.12.4 胶囊按模型显示已在 DSH 0.3.0-rc.4 桌面版真机验收 |
+| 单测总数 | ✅ **250 项通过**（`node --test --experimental-strip-types tests/*.spec.ts`，DSH 0.3.0-rc.4 运行时 Node v24.22.3） |
 | 客户端多版本测试 | 在源码目录运行 `npm run test:compat`。测试会在临时目录安装 0.2.2-rc.5 / 0.3.0-rc.4 / 0.4.0-alpha.1 的官方 SlotCore 和对应 React，首次运行需联网。 |
 | 桥接访问控制（拒绝 Origin / Bearer 令牌 / healthz 降级） | ✅ 单测 + 真机鉴权矩阵 5/5 |
 
@@ -138,7 +139,8 @@ STS 由插件调 IAM 自动换取并按期续租；模型清单在每次启动�
 ### 3. 验证
 
 输入框右侧会出现 `● 码道` 状态胶囊，折叠时同时显示所有已配置账号及各自的剩余积分，
-点开能看到每个账号的状态和完整积分块。点「测试并刷新额度」会跑完整链路：
+点开能看到每个账号的状态和完整积分块。胶囊只在当前选中码道路由时显示，切到其它
+provider 会自动隐藏，切回码道后恢复。点「测试并刷新额度」会跑完整链路：
 STS → 密钥协商 → 模型清单 → 额度。
 
 命令行也能查：
@@ -159,7 +161,7 @@ node lib/bin.js models --write # 刷新插件条目补丁；模型目录由插�
 
 设置页左侧导航里有一页「码道连接器」（也可从插件详情页打开）。「界面与桥接」页可以：
 
-- **输入框状态胶囊显隐** —— 关掉后输入框右侧的「● 码道」不再出现。
+- **输入框状态胶囊显隐** —— 关掉后输入框右侧的「● 码道」不再出现；开启时也只在当前选中码道模型时显示。
 - 修改本地桥接监听 IP、端口和 API Key；保存后运行中重绑定，端口占用时回退并提示实际端口。
 
 自动签到按账号独立配置。在「账号」页新增或编辑账号时填写基准时间 `HH:MM` 和波动范围 `± N 分钟`，也可以直接勾选账号行内的「自动签到」。每个账号默认 `09:00 ± 02:00`、默认关闭；只有显式开启才会运行。
@@ -283,6 +285,7 @@ src/
      credit-format.ts 设置页与胶囊共用的积分格式化规则
      checkin-format.ts 签到状态文案纯函数（读取活动 benefitAmount，不写死奖励积分）
     ComposerChip.tsx 输入框状态胶囊
+    selectionWatch.ts 胶囊的模型可见性（订阅会话 modelSelection 投影，只注入 sessions）
     settings.ts   客户端设置 store（订阅 + localStorage 首屏缓存）
     SectionIcon.tsx 设置页侧栏「码道」图标
 lib/              构建产物
@@ -370,6 +373,8 @@ lib/              构建产物
 
 ## 致谢
 
+- **[@kevindawn11-hash](https://github.com/kevindawn11-hash)** —— 0.12.4 的状态胶囊模型可见性（只在选中码道模型时显示，切到其它 provider 自动隐藏），来自他的
+  [PR #7](https://github.com/XLNC-L/dsh-connect-madao/pull/7)（关联 Issue #8）。
 - **[@xizaoqpf](https://github.com/xizaoqpf)** —— 0.12.0–0.12.2 的多账号 AK/SK、每账号模型与自动签到计划、DSH 0.3+ 运行时 provider 注册、推理等级记忆、积分与账号展示，来自他的
   [PR #6](https://github.com/XLNC-L/dsh-connect-madao/pull/6)。
 - **[@IosephusChen](https://github.com/IosephusChen)** —— 0.11.0 的桥接加固与稳定性修复
